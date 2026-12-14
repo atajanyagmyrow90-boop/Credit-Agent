@@ -7,6 +7,11 @@ T = {
         "btn_report": "📄 Разбор отчёта",
         "btn_score": "📈 Мой скор",
         "btn_plan": "🗺 Мой план",
+        "btn_ready": "✅ Готов ли я к кредиту?",
+        "btn_digest_off": "🔕 Отключить сводки",
+        "digest_off_done": "Еженедельные сводки отключены. Включить снова: /digest",
+        "digest_on_done": "Еженедельные сводки включены: буду присылать их по понедельникам.",
+        "ready_no_data": "Для проверки нужен отчёт или хотя бы ваш скор. Загрузите отчёт в «📄 Разбор отчёта» или добавьте скор в «📈 Мой скор».",
         "btn_goal": "🎯 Моя цель",
         "btn_remind": "⏰ Напоминания",
         "btn_specialist": "👨‍💼 Связаться со специалистом",
@@ -21,7 +26,7 @@ T = {
             "• составляю личный план на 30/60/90 дней и напоминаю о датах выписки;\n"
             "• отслеживаю рост скора;\n"
             "• если ситуация требует профессиональной помощи — передаю вас специалисту.\n\n"
-            "🎁 Первые {trial} дней — бесплатно, все функции.\n\n"
+            "💳 Первые {trial} дней — всё бесплатно, затем {monthly}/мес. Связь со специалистом — всегда бесплатно.\n\n"
             "⚠️ Никогда не присылайте мне SSN, полные номера карт и счетов или пароли.\n"
             "Я даю образовательную информацию, это не юридическая и не финансовая консультация."
         ),
@@ -116,6 +121,11 @@ T = {
         "btn_report": "📄 Report review",
         "btn_score": "📈 My score",
         "btn_plan": "🗺 My plan",
+        "btn_ready": "✅ Am I ready for credit?",
+        "btn_digest_off": "🔕 Turn off digests",
+        "digest_off_done": "Weekly digests are off. To turn them back on: /digest",
+        "digest_on_done": "Weekly digests are on: I'll send them on Mondays.",
+        "ready_no_data": "The check needs a report or at least your score. Upload a report in \"📄 Report review\" or add your score in \"📈 My score\".",
         "btn_goal": "🎯 My goal",
         "btn_remind": "⏰ Reminders",
         "btn_specialist": "👨‍💼 Talk to a specialist",
@@ -130,7 +140,7 @@ T = {
             "• build a personal 30/60/90-day plan and remind you about statement dates;\n"
             "• track your score over time;\n"
             "• connect you with a specialist when your situation needs professional help.\n\n"
-            "🎁 The first {trial} days are free, all features included.\n\n"
+            "💳 The first {trial} days are completely free, then {monthly}/month. Talking to a specialist is always free.\n\n"
             "⚠️ Never send me your SSN, full card or account numbers, or passwords.\n"
             "I provide educational information, not legal or financial advice."
         ),
@@ -218,6 +228,145 @@ T = {
         "lang_set": "Language: English 🇺🇸",
     },
 }
+
+
+T["ru"].update({
+    "report_intro": ("Пришлите кредитный отчёт PDF-файлом или скриншоты (Credit Karma, Experian, приложение банка) — я разберу.\n\n"
+                     "Файлы не сохраняются: я храню только итоги разбора."),
+    "terms_prompt": ("Перед началом — коротко об условиях:\n"
+                     "• я ИИ-ассистент и даю образовательную информацию, а не юридическую или финансовую консультацию;\n"
+                     "• я не гарантирую удаление записей из отчёта или рост скора;\n"
+                     "• ваши данные используются только для работы ассистента и связи со специалистом, PDF и скриншоты не хранятся;\n"
+                     "• для ответов используется сервис OpenAI;\n"
+                     "• через {trial} дней — подписка {monthly}/мес, её можно отменить в любой момент.\n\n"
+                     "{terms_link}Нажимая «Принимаю», вы соглашаетесь с условиями использования и политикой конфиденциальности."),
+    "terms_link": "Полный текст: {url}\n\n",
+    "terms_link_cmd": "Полный текст: /terms\n\n",
+    "btn_accept": "✅ Принимаю",
+    "need_terms": "Чтобы продолжить, примите условия использования.",
+    "terms_full": ("Условия использования (кратко)\n\n"
+                   "1. Сервис: ИИ-ассистент {company} помогает разобраться в кредитной истории США. Информация носит образовательный характер.\n"
+                   "2. Ассистент не является кредитной ремонтной услугой, юристом или финансовым консультантом и не гарантирует результат.\n"
+                   "3. Подписка: {trial} дней бесплатно, затем {monthly}/мес или {yearly}/год. Отмена — в любой момент через «💳 Подписка»; доступ сохраняется до конца оплаченного периода.\n"
+                   "4. Услуги специалистов компании оформляются отдельным письменным договором.\n"
+                   "5. Данные: имя и username Telegram, ответы в анкете, телефон (если оставите), итоги разбора отчёта, история сообщений. "
+                   "Файлы отчётов не хранятся. Данные не продаются; для ответов используется OpenAI. Удалить данные: напишите специалисту.\n"
+                   "6. Не отправляйте SSN, полные номера счетов и пароли.\n{contact}"),
+    "qa_intro": "Давайте за минуту оценим вашу ситуацию — 5 вопросов, отвечайте кнопками. Отчёт пока не нужен.",
+    "qa_q_score": "1/5. Какой у вас примерно кредитный скор?",
+    "qa_opts_score": ["до 580", "580–669", "670–739", "740+", "Не знаю"],
+    "qa_q_util": "2/5. Какая часть лимитов по кредиткам сейчас занята (сумма балансов / сумма лимитов)?",
+    "qa_opts_util": ["до 10%", "10–30%", "30–50%", "больше 50%", "Не знаю"],
+    "qa_q_late": "3/5. Были ли просрочки платежей за последние 2 года?",
+    "qa_q_coll": "4/5. Есть ли долги в коллекторах (collections) или списанные счета (charge-off)?",
+    "qa_opts_yn": ["Да", "Нет", "Не знаю"],
+    "qa_q_goal": "5/5. Какая у вас цель?",
+    "qa_estimate": "Это быстрая оценка по вашим ответам. Точный разбор — по отчёту.",
+    "btn_quick": "⚡ Быстрая оценка",
+    "btn_fw": "🧮 Посчитать, сколько погасить",
+    "btn_upload_report": "📄 Загрузить отчёт для точного разбора",
+    "fw_ask": "Напишите баланс и лимит самой загруженной карты через «/», например: 1200/2000",
+    "fw_bad": "Формат: баланс/лимит, например 1200/2000",
+    "fw_ok_low": "Загрузка {now:.0f}% — уже отлично. Главное — продолжайте гасить до даты выписки.",
+    "fw_result": ("Сейчас загрузка этой карты {now:.0f}%.\n\n"
+                  "Погасите ${pay:,.0f} до даты выписки (statement date, не due date) — в отчёт попадёт ${target:,.0f}, это {after:.0f}% лимита.\n"
+                  "Если сразу не получается — первая цель ${pay30:,.0f}, чтобы опуститься ниже 30%.\n\n"
+                  "Хотите, напомню за 3 дня до выписки?"),
+    "btn_set_reminder": "⏰ Поставить напоминание",
+    "shots_got": "Получил скриншотов: {n}. Пришлите ещё (до 8) или нажмите «Разобрать».",
+    "btn_shots_go": "🔍 Разобрать",
+    "ready_no_data_quick": "Для проверки нужен отчёт или скор. Самый быстрый путь — оценка за минуту:",
+})
+T["ru"].update({
+    "au_offer": ("💳 Ещё один способ укрепить кредитную историю — программа {company}: мы можем добавить вас "
+                 "дополнительным пользователем (authorized user) на наши кредитные карты с длинной положительной историей.\n\n"
+                 "Как это работает и подходит ли это вам, расскажет специалист. Эффект зависит от модели скоринга и кредитора."),
+    "btn_au": "💳 Узнать о программе",
+    "au_problem": "Интересует программа authorized user (добавление на карты компании)",
+})
+T["ru"].update({
+    "tri_serious": ("⚠️ В вашей кредитной истории есть записи, с которыми работают специалисты {company}:\n{items}\n\n"
+                    "Именно они сильнее всего тянут скор вниз. Специалист бесплатно разберёт их с вами и расскажет, что можно сделать. "
+                    "Решение о дальнейших шагах — за вами."),
+    "btn_tri_serious": "👨‍💼 Разобрать со специалистом",
+    "tri_problem": "Хочу разобрать негативные записи: {items}",
+    "tri_improve": ("✅ Серьёзных негативных записей (коллекции, charge-off, просрочки) не видно.{reasons}\n"
+                    "Значит, скор можно поднимать грамотным использованием кредита — следуйте рекомендациям выше, я буду помогать и напоминать.\n\n"
+                    "Для дальнейшего роста {company} предлагает программу поддержки: мы можем добавить вас дополнительным пользователем "
+                    "(authorized user) на наши карты с длинной положительной историей. Подробности и условия расскажет специалист; "
+                    "эффект зависит от модели скоринга и кредитора."),
+    "tri_reasons": " Скор сейчас сдерживают: {reasons}.",
+    "tri_unknown": ("Пока непонятно, есть ли в истории негативные записи (коллекции, charge-off, просрочки) — от этого зависит, что делать дальше. "
+                    "Загрузите отчёт или скриншоты: я проверю и подскажу следующий шаг."),
+})
+T["en"].update({
+    "tri_serious": ("⚠️ Your credit history has items that {company} specialists work on:\n{items}\n\n"
+                    "These are what pull your score down the most. A specialist will review them with you for free and explain the options. "
+                    "The decision on next steps is yours."),
+    "btn_tri_serious": "👨‍💼 Review with a specialist",
+    "tri_problem": "I'd like to review negative items: {items}",
+    "tri_improve": ("✅ No serious negative items (collections, charge-offs, late payments) found.{reasons}\n"
+                    "So your score can grow through smarter credit use: follow the recommendations above, and I'll help and remind you.\n\n"
+                    "For further growth, {company} offers a support program: we can add you as an authorized user on our cards with a long, "
+                    "positive history. A specialist will explain the details and terms; the effect depends on the scoring model and the lender."),
+    "tri_reasons": " What's holding your score back now: {reasons}.",
+    "tri_unknown": ("It's not clear yet whether your history has negative items (collections, charge-offs, late payments), and that decides the next step. "
+                    "Upload a report or screenshots and I'll check and suggest what to do."),
+})
+T["en"].update({
+    "au_offer": ("💳 Another way to strengthen your credit history is the {company} program: we can add you "
+                 "as an authorized user on our credit cards with a long, positive history.\n\n"
+                 "A specialist will explain how it works and whether it fits you. The effect depends on the scoring model and the lender."),
+    "btn_au": "💳 Learn about the program",
+    "au_problem": "Interested in the authorized user program (being added to company cards)",
+})
+T["en"].update({
+    "report_intro": ("Send your credit report as a PDF or screenshots (Credit Karma, Experian, your bank app) and I'll review it.\n\n"
+                     "Files aren't stored; I keep only the review results."),
+    "terms_prompt": ("Before we start, the key terms:\n"
+                     "• I'm an AI assistant providing educational information, not legal or financial advice;\n"
+                     "• I don't guarantee removal of items or any score increase;\n"
+                     "• your data is used only to run the assistant and connect you with a specialist; PDFs and screenshots aren't stored;\n"
+                     "• answers are generated with OpenAI;\n"
+                     "• after {trial} days the subscription is {monthly}/month; cancel any time.\n\n"
+                     "{terms_link}By tapping \"I agree\" you accept the Terms of Use and Privacy Policy."),
+    "terms_link": "Full text: {url}\n\n",
+    "terms_link_cmd": "Full text: /terms\n\n",
+    "btn_accept": "✅ I agree",
+    "need_terms": "Please accept the terms to continue.",
+    "terms_full": ("Terms of Use (summary)\n\n"
+                   "1. Service: the {company} AI assistant helps you understand US credit. Information is educational.\n"
+                   "2. The assistant is not a credit repair service, lawyer or financial advisor and guarantees no results.\n"
+                   "3. Subscription: {trial} days free, then {monthly}/month or {yearly}/year. Cancel any time under \"💳 Subscription\"; access lasts until the end of the paid period.\n"
+                   "4. Services of the company's specialists require a separate written contract.\n"
+                   "5. Data: Telegram name and username, questionnaire answers, phone (if provided), report review results, message history. "
+                   "Report files aren't stored. Data is not sold; answers are generated with OpenAI. To delete your data, contact a specialist.\n"
+                   "6. Do not send your SSN, full account numbers or passwords.\n{contact}"),
+    "qa_intro": "Let's assess your situation in a minute: 5 questions, answer with buttons. No report needed yet.",
+    "qa_q_score": "1/5. What's your approximate credit score?",
+    "qa_opts_score": ["under 580", "580–669", "670–739", "740+", "Don't know"],
+    "qa_q_util": "2/5. How much of your credit card limits is used now (total balances / total limits)?",
+    "qa_opts_util": ["under 10%", "10–30%", "30–50%", "over 50%", "Don't know"],
+    "qa_q_late": "3/5. Any late payments in the last 2 years?",
+    "qa_q_coll": "4/5. Any collections or charged-off accounts?",
+    "qa_opts_yn": ["Yes", "No", "Don't know"],
+    "qa_q_goal": "5/5. What's your goal?",
+    "qa_estimate": "This is a quick estimate from your answers. A report gives a precise review.",
+    "btn_quick": "⚡ Quick assessment",
+    "btn_fw": "🧮 Calculate how much to pay",
+    "btn_upload_report": "📄 Upload a report for a precise review",
+    "fw_ask": "Type the balance and limit of your most-used card with a \"/\", e.g.: 1200/2000",
+    "fw_bad": "Format: balance/limit, e.g. 1200/2000",
+    "fw_ok_low": "Utilization is {now:.0f}%, already excellent. Just keep paying before the statement date.",
+    "fw_result": ("This card is at {now:.0f}% utilization.\n\n"
+                  "Pay ${pay:,.0f} before the statement closing date (not the due date) and ${target:,.0f} will report, which is {after:.0f}% of the limit.\n"
+                  "If that's too much right now, the first target is ${pay30:,.0f} to get under 30%.\n\n"
+                  "Want a reminder 3 days before the statement?"),
+    "btn_set_reminder": "⏰ Set a reminder",
+    "shots_got": "Screenshots received: {n}. Send more (up to 8) or tap \"Review\".",
+    "btn_shots_go": "🔍 Review",
+    "ready_no_data_quick": "The check needs a report or a score. The fastest way is a one-minute assessment:",
+})
 
 
 def t(lang: str, key: str, **kw) -> str:

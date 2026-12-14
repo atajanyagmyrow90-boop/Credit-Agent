@@ -20,7 +20,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("main")
 
 MENU_BUTTONS = set().union(*(all_variants(k) for k in (
-    "btn_ask", "btn_report", "btn_score", "btn_plan", "btn_goal", "btn_remind", "btn_specialist", "btn_sub", "btn_lang")))
+    "btn_ask", "btn_report", "btn_ready", "btn_quick", "btn_score", "btn_plan", "btn_goal", "btn_remind", "btn_specialist", "btn_sub", "btn_lang")))
 
 
 class ResetStateOnMenu(BaseMiddleware):
@@ -47,8 +47,11 @@ async def main() -> None:
     await bot.set_my_commands([
         BotCommand(command="start", description="Start / Начать"),
         BotCommand(command="menu", description="Menu / Меню"),
+        BotCommand(command="check", description="Quick assessment / Быстрая оценка"),
         BotCommand(command="subscription", description="Subscription / Подписка"),
         BotCommand(command="language", description="Language / Язык"),
+        BotCommand(command="digest", description="Weekly digest on / Включить сводки"),
+        BotCommand(command="terms", description="Terms / Условия"),
         BotCommand(command="cancel", description="Cancel / Отмена"),
     ])
 

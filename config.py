@@ -46,6 +46,9 @@ class Config:
 
     smartcredit_link = os.environ.get("SMARTCREDIT_LINK", "https://www.smartcredit.com/")
     company_name = os.environ.get("COMPANY_NAME", "Credit Assistant")
+    terms_url = os.environ.get("TERMS_URL", "")  # link to Terms of Use & Privacy Policy page
+    company_email = os.environ.get("COMPANY_EMAIL", "")
+    notify_new_users = os.environ.get("NOTIFY_NEW_USERS", "1") not in ("0", "false", "no")
 
     public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")  # https://xxx.up.railway.app
     port = int(os.environ.get("PORT", "8080"))

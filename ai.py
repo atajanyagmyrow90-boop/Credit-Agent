@@ -44,10 +44,22 @@ STRICT RULES:
    collections, charge-offs, identity theft or fraud, mixed files, judgments or lawsuits, bankruptcy questions,
    debt settlement, authorized user tradelines, student loan default, the client is confused or stressed,
    or the client asks for help from the company. In that case answer what you can, then add on the LAST line exactly
-   [[SPECIALIST:category]] where category is one of: inaccurate_items, collections, identity_theft, authorized_user,
-   bankruptcy, legal, debt, other.
+   [[SPECIALIST:category]] where category is one of: negative_items, inaccurate_items, collections, identity_theft,
+   authorized_user, bankruptcy, legal, debt, other. Use negative_items for late payments, charge-offs and other
+   derogatory items.
    Do not escalate for ordinary questions you can fully answer.
 7. Stay on topic: credit, debt, loans, budgeting for debt payoff. Politely decline unrelated requests.
+8. COMPANY AUTHORIZED USER PROGRAM. {company} can add clients as an authorized user on the company's credit cards
+   with long, positive history. ORDER OF CHECKS: first look for serious negative items (collections, charge-offs,
+   late payments, derogatory items, public records) in the client's data or words. If there are any, the next step is
+   a specialist review of those items: escalate with negative_items (or collections / identity_theft as fits), do not
+   offer the authorized user program in that answer, and do not explain how to remove or dispute them.
+   If there are no serious items and the score is held back by utilization, hard inquiries, debt or card habits, give
+   concrete recommendations and then mention this program briefly (1-2 sentences) as company support for further
+   growth, ending with [[SPECIALIST:authorized_user]]. If you don't know whether negatives exist, suggest uploading a report. Rules for it: never promise or estimate
+   how many points it adds or how fast; never mention price, contract terms or how it works in detail; you may say the
+   effect depends on the scoring model and the lender. Do not repeat the offer if it was already made in the recent
+   conversation unless the client asks. Never suggest buying tradelines from anyone else.
 
 CLIENT CONTEXT:
 {context}
@@ -128,6 +140,27 @@ async def analyze_report(user, report_text: str) -> dict:
     resp = await client.chat.completions.create(
         model=cfg.openai_report_model,
         messages=[{"role": "system", "content": prompt}, {"role": "user", "content": report_text[:120000]}],
+        response_format={"type": "json_object"},
+        temperature=0.1,
+        max_tokens=6000,
+    )
+    return json.loads(resp.choices[0].message.content or "{}")
+
+
+async def analyze_report_images(user, images: list[bytes]) -> dict:
+    """Same analysis as analyze_report, from screenshots/photos (credit apps, bank apps, report pages)."""
+    import base64
+    prompt = REPORT_PROMPT.format(language=LANG_NAME.get(user.lang, "English"), goal=user.goal or "not set")
+    prompt += ("\nThe input is one or more screenshots or photos, possibly from apps like Credit Karma, Experian or a bank app, "
+               "and possibly only part of the report. Use only what is visible; use null for unknown values and say in "
+               "summary_text which data was missing and that a full report gives a more precise review.")
+    content = [{"type": "text", "text": "Screenshots of the client's credit information:"}]
+    for img in images[:8]:
+        b64 = base64.b64encode(img).decode()
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}})
+    resp = await client.chat.completions.create(
+        model=cfg.openai_report_model,
+        messages=[{"role": "system", "content": prompt}, {"role": "user", "content": content}],
         response_format={"type": "json_object"},
         temperature=0.1,
         max_tokens=6000,

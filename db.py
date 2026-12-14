@@ -40,6 +40,9 @@ class User(Base):
     trial_notice_3d: Mapped[bool] = mapped_column(Boolean, default=False)
     trial_notice_end: Mapped[bool] = mapped_column(Boolean, default=False)
     blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+    digest_off: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_digest_at: Mapped[datetime | None] = mapped_column(DateTime)
+    accepted_terms_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class ChatMessage(Base):
@@ -109,9 +112,23 @@ engine = create_async_engine(cfg.database_url, pool_pre_ping=True)
 Session = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
+# Columns added after the first release: (table, column, SQL type). Added automatically on start.
+MIGRATIONS = [
+    ("users", "digest_off", "BOOLEAN DEFAULT FALSE"),
+    ("users", "last_digest_at", "TIMESTAMP"),
+    ("users", "accepted_terms_at", "TIMESTAMP"),
+]
+
+
 async def init_db() -> None:
+    from sqlalchemy import inspect, text
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        existing = await conn.run_sync(
+            lambda c: {t: {col["name"] for col in inspect(c).get_columns(t)} for t in {m[0] for m in MIGRATIONS}})
+        for table, column, sqltype in MIGRATIONS:
+            if column not in existing.get(table, set()):
+                await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sqltype}"))
 
 
 async def get_or_create_user(s: AsyncSession, tg_user, lang: str | None = None) -> tuple[User, bool]:

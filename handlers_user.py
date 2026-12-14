@@ -6,7 +6,7 @@ import logging
 import re
 
 from aiogram import Bot, F, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, Message,
@@ -15,6 +15,7 @@ from pypdf import PdfReader
 from sqlalchemy import delete, select
 
 import ai
+import insights
 from config import cfg
 from db import (ChatMessage, Lead, Payment, Reminder, Report, ScoreEntry, Session, User, get_or_create_user,
                 has_access, in_trial, last_report, recent_messages, score_history, take_message_quota,
@@ -34,6 +35,8 @@ class St(StatesGroup):
     lead_phone = State()
     lead_time = State()
     zelle_ref = State()
+    fw = State()
+    shots = State()
 
 
 # ---------- keyboards ----------
@@ -42,6 +45,7 @@ def main_kb(lang: str) -> ReplyKeyboardMarkup:
     b = lambda k: KeyboardButton(text=t(lang, k))
     return ReplyKeyboardMarkup(resize_keyboard=True, keyboard=[
         [b("btn_ask"), b("btn_report")],
+        [b("btn_ready")],
         [b("btn_score"), b("btn_plan")],
         [b("btn_goal"), b("btn_remind")],
         [b("btn_specialist")],
@@ -57,8 +61,29 @@ def lang_kb() -> InlineKeyboardMarkup:
 
 
 def specialist_btn(lang: str, category: str = "other") -> InlineKeyboardMarkup:
+    label = t(lang, "btn_au") if category == "authorized_user" else t(lang, "btn_contact_spec")
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=t(lang, "btn_contact_spec"), callback_data=f"lead:{category}")]])
+        InlineKeyboardButton(text=label, callback_data=f"lead:{category}")]])
+
+
+async def offer_next(message: Message, lang: str, state: FSMContext | None,
+                     report: dict | None = None, qa_totals: dict | None = None):
+    """Step after any assessment: serious negatives -> specialist; otherwise tips + company program."""
+    tri = insights.triage(lang, report=report, qa_totals=qa_totals, today=utcnow().date())
+    if tri["level"] == "serious":
+        items = "\n".join(f"• {html.escape(x)}" for x in tri["items"][:8])
+        if state is not None:
+            await state.update_data(tri_items="; ".join(tri["items"][:8]))
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(lang, "btn_tri_serious"), callback_data="lead:negative_items")]])
+        await message.answer(t(lang, "tri_serious", items=items), reply_markup=kb)
+    elif tri["level"] == "improve":
+        reasons = t(lang, "tri_reasons", reasons=", ".join(tri["reasons"])) if tri["reasons"] else ""
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(lang, "btn_au"), callback_data="lead:authorized_user")]])
+        await message.answer(t(lang, "tri_improve", reasons=reasons), reply_markup=kb)
+    else:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(lang, "btn_upload_report"), callback_data="report:intro")]])
+        await message.answer(t(lang, "tri_unknown"), reply_markup=kb)
+    return tri
 
 
 def chunks(text: str, size: int = 3900):
@@ -75,7 +100,26 @@ async def load_user(tg_user) -> User:
         return user
 
 
+def terms_prompt(lang: str) -> tuple[str, InlineKeyboardMarkup]:
+    link = t(lang, "terms_link", url=cfg.terms_url) if cfg.terms_url else t(lang, "terms_link_cmd")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(lang, "btn_accept"), callback_data="terms:accept")]])
+    return t(lang, "terms_prompt", terms_link=link), kb
+
+
+async def deny_if_no_terms(message: Message, user: User) -> bool:
+    """Free features still require accepting the terms."""
+    if user.accepted_terms_at is None:
+        text, kb = terms_prompt(user.lang)
+        await message.answer(t(user.lang, "need_terms") + "\n\n" + text, reply_markup=kb, disable_web_page_preview=True)
+        return True
+    return False
+
+
 async def deny_if_no_access(message: Message, user: User) -> bool:
+    if user.accepted_terms_at is None:
+        text, kb = terms_prompt(user.lang)
+        await message.answer(t(user.lang, "need_terms") + "\n\n" + text, reply_markup=kb, disable_web_page_preview=True)
+        return True
     if has_access(user):
         return False
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_sub"), callback_data="sub:open")],
@@ -108,12 +152,14 @@ async def set_lang(cb: CallbackQuery):
     lang = cb.data.split(":")[1]
     async with Session() as s:
         user, _ = await get_or_create_user(s, cb.from_user)
-        first_time = user.msgs_count == 0 and user.last_report_at is None
+        first_time = user.accepted_terms_at is None
         user.lang = lang
         await s.commit()
     await cb.message.edit_text(t(lang, "lang_set"))
     if first_time:
         await cb.message.answer(t(lang, "welcome"), reply_markup=main_kb(lang))
+        text, kb = terms_prompt(lang)
+        await cb.message.answer(text, reply_markup=kb, disable_web_page_preview=True)
     else:
         await cb.message.answer(t(lang, "menu"), reply_markup=main_kb(lang))
     await cb.answer()
@@ -132,6 +178,206 @@ async def menu(message: Message, state: FSMContext):
     await state.clear()
     user = await load_user(message.from_user)
     await message.answer(t(user.lang, "menu"), reply_markup=main_kb(user.lang))
+
+
+# ---------- terms ----------
+
+@router.callback_query(F.data == "terms:accept")
+async def terms_accept(cb: CallbackQuery, state: FSMContext):
+    async with Session() as s:
+        u, _ = await get_or_create_user(s, cb.from_user)
+        already = u.accepted_terms_at is not None
+        if not already:
+            u.accepted_terms_at = utcnow()
+        await s.commit()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await cb.answer("✅")
+    if not already:
+        if cfg.specialist_chat_id and cfg.notify_new_users:
+            try:
+                await cb.bot.send_message(
+                    cfg.specialist_chat_id,
+                    f"👋 Новый клиент: {html.escape(u.full_name or '')} (@{html.escape(u.username or '—')}, "
+                    f"id <code>{u.id}</code>), язык {u.lang}. Триал до {u.trial_ends_at:%Y-%m-%d}.")
+            except Exception:
+                log.exception("new user notice failed")
+        await qa_begin(cb.message, u.lang, state)
+
+
+@router.message(Command("terms"))
+async def terms_cmd(message: Message):
+    user = await load_user(message.from_user)
+    contact = (("Контакт: " if user.lang == "ru" else "Contact: ") + cfg.company_email) if cfg.company_email else ""
+    text = t(user.lang, "terms_full", contact=contact)
+    if cfg.terms_url:
+        text += "\n\n" + cfg.terms_url
+    await message.answer(text, parse_mode=None, disable_web_page_preview=True)
+
+
+# ---------- quick assessment (no report needed) ----------
+
+QA_SCORE_MID = [550, 625, 705, 760, None]
+QA_UTIL_MID = [5, 20, 40, 70, None]
+QA_YN = [1, 0, None]
+
+
+def qa_kb(lang: str, key: str, prefix: str, one_per_row: bool = False) -> InlineKeyboardMarkup:
+    opts = T[lang][key]
+    buttons = [InlineKeyboardButton(text=o, callback_data=f"qa:{prefix}:{i}") for i, o in enumerate(opts)]
+    rows = [[b] for b in buttons] if one_per_row else [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def qa_begin(message: Message, lang: str, state: FSMContext):
+    await state.update_data(qa={})
+    await message.answer(t(lang, "qa_intro"))
+    await message.answer(t(lang, "qa_q_score"), reply_markup=qa_kb(lang, "qa_opts_score", "s"))
+
+
+@router.message(Command("check"))
+@router.message(F.text.in_(all_variants("btn_quick")))
+async def qa_cmd(message: Message, state: FSMContext):
+    user = await load_user(message.from_user)
+    if await deny_if_no_terms(message, user):
+        return
+    await qa_begin(message, user.lang, state)
+
+
+@router.callback_query(F.data == "qa:start")
+async def qa_start_cb(cb: CallbackQuery, state: FSMContext):
+    user = await load_user(cb.from_user)
+    await cb.answer()
+    if await deny_if_no_terms(cb.message, user):
+        return
+    await qa_begin(cb.message, user.lang, state)
+
+
+@router.callback_query(F.data.startswith("qa:") & (F.data != "qa:start"))
+async def qa_step(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    user = await load_user(cb.from_user)
+    _, step, idx = cb.data.split(":")
+    idx = int(idx)
+    data = await state.get_data()
+    qa = dict(data.get("qa") or {})
+    qa[step] = idx
+    await state.update_data(qa=qa)
+    lang = user.lang
+    answered = {"s": T[lang]["qa_opts_score"], "u": T[lang]["qa_opts_util"], "l": T[lang]["qa_opts_yn"],
+                "c": T[lang]["qa_opts_yn"], "g": T[lang]["goal_opts"]}[step][idx]
+    try:
+        await cb.message.edit_text(f"{cb.message.text}\n➡️ {answered}", reply_markup=None)
+    except Exception:
+        pass
+    await cb.answer()
+    nxt = {"s": ("qa_q_util", "qa_opts_util", "u", False), "u": ("qa_q_late", "qa_opts_yn", "l", False),
+           "l": ("qa_q_coll", "qa_opts_yn", "c", False), "c": ("qa_q_goal", "goal_opts", "g", True)}
+    if step in nxt:
+        q, opts, prefix, vertical = nxt[step]
+        return await cb.message.answer(t(lang, q), reply_markup=qa_kb(lang, opts, prefix, vertical))
+    await qa_finish(cb.message, user, qa, bot, state)
+
+
+def qa_profile(lang: str, qa: dict) -> tuple[int | None, str | None, dict, str]:
+    s_i, u_i, l_i, c_i, g_i = (qa.get(k, -1) for k in ("s", "u", "l", "c", "g"))
+    score = QA_SCORE_MID[s_i] if 0 <= s_i < 5 else None
+    label = T[lang]["qa_opts_score"][s_i] if score is not None else None
+    totals = {
+        "utilization_pct": QA_UTIL_MID[u_i] if 0 <= u_i < 5 else None,
+        "negative_accounts": QA_YN[l_i] if 0 <= l_i < 3 else None,
+        "collections": QA_YN[c_i] if 0 <= c_i < 3 else None,
+    }
+    goal = T[lang]["goal_opts"][g_i] if 0 <= g_i < len(T[lang]["goal_opts"]) else None
+    return score, label, {"totals": totals}, goal
+
+
+async def qa_finish(message: Message, user: User, qa: dict, bot: Bot, state: FSMContext):
+    lang = user.lang
+    score, label, pseudo_report, goal = qa_profile(lang, qa)
+    if goal:
+        async with Session() as s:
+            u = await s.get(User, user.id)
+            u.goal = goal
+            await s.commit()
+        user.goal = goal
+    card, facts = insights.readiness(lang, goal, pseudo_report, score, utcnow().date(),
+                                     score_label=label, no_report_note=False)
+    await message.answer(card + "\n\n" + t(lang, "qa_estimate"), parse_mode=None)
+    async with Session() as s:
+        u = await s.get(User, user.id)
+        ai_allowed = take_message_quota(u)
+        await s.commit()
+    if ai_allowed:
+        await bot.send_chat_action(message.chat.id, "typing")
+    ask = ("Quick self-assessment answers (no report yet): " + facts + f". Goal: {goal or 'not set'}. "
+           "Give exactly 3 numbered, concrete first steps for the next 30 days that the client can do themselves, "
+           "then one sentence with a rough timeline (an estimate, no guarantees). Under 900 characters. Do not repeat the list of answers. "
+           "Do not mention the authorized user program or the company's specialists and do not add any specialist marker: "
+           "the next step is offered separately. If there are collections, charge-offs or late payments, focus the steps on "
+           "not making things worse (pay on time, don't open new accounts) and do not explain how to dispute or remove them.")
+    try:
+        if not ai_allowed:
+            raise RuntimeError("daily limit")
+        comment, category = await ai.chat_reply(user, [], ask, None, [])
+        if category == "authorized_user":
+            category = None
+        await message.answer(comment, parse_mode=None,
+                             reply_markup=specialist_btn(lang, category) if category else None)
+    except Exception:
+        log.exception("quick assessment comment failed")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=t(lang, "btn_fw"), callback_data="fw:start")],
+        [InlineKeyboardButton(text=t(lang, "btn_upload_report"), callback_data="report:intro")]])
+    await offer_next(message, lang, state, qa_totals=pseudo_report["totals"])
+    nxt = "Что дальше?" if lang == "ru" else "What's next?"
+    await message.answer(nxt, reply_markup=kb)
+
+
+# ---------- first win: how much to pay before the statement ----------
+
+def first_win(balance: float, limit: float) -> dict:
+    now = balance / limit * 100
+    target = round(limit * 0.09, 0)
+    pay = max(0.0, balance - target)
+    pay30 = max(0.0, balance - limit * 0.29)
+    if now < 30:
+        pay30 = pay
+    return {"now": now, "pay": pay, "target": target, "after": target / limit * 100, "pay30": pay30}
+
+
+@router.callback_query(F.data == "fw:start")
+async def fw_start(cb: CallbackQuery, state: FSMContext):
+    user = await load_user(cb.from_user)
+    await state.set_state(St.fw)
+    await cb.message.answer(t(user.lang, "fw_ask"))
+    await cb.answer()
+
+
+@router.message(St.fw)
+async def fw_calc(message: Message, state: FSMContext):
+    user = await load_user(message.from_user)
+    m = re.match(r"^\s*\$?([\d,\.]+)\s*[/\\ ]\s*\$?([\d,\.]+)\s*$", message.text or "")
+    try:
+        balance, limit = float(m.group(1).replace(",", "")), float(m.group(2).replace(",", ""))
+        assert limit > 0 and balance >= 0
+    except Exception:
+        return await message.answer(t(user.lang, "fw_bad"))
+    await state.clear()
+    r = first_win(balance, limit)
+    if r["now"] <= 10:
+        return await message.answer(t(user.lang, "fw_ok_low", now=r["now"]), reply_markup=main_kb(user.lang))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_set_reminder"), callback_data="remind:add")]])
+    await message.answer(t(user.lang, "fw_result", **r), reply_markup=kb)
+
+
+@router.callback_query(F.data == "report:intro")
+async def report_intro_cb(cb: CallbackQuery):
+    user = await load_user(cb.from_user)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_no_report"), callback_data="report:how")]])
+    await cb.message.answer(t(user.lang, "report_intro"), reply_markup=kb)
+    await cb.answer()
 
 
 # ---------- report ----------
@@ -191,6 +437,8 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
     if await deny_if_no_access(message, user):
         return
     doc = message.document
+    if (doc.mime_type or "").startswith("image/"):
+        return await collect_shot(message, state, user, doc.file_id)
     if not (doc.mime_type == "application/pdf" or (doc.file_name or "").lower().endswith(".pdf")):
         return await message.answer(t(user.lang, "report_not_pdf"))
     if doc.file_size and doc.file_size > 20 * 1024 * 1024:
@@ -213,6 +461,11 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
         log.exception("report analysis failed")
         await wait.edit_text(t(user.lang, "ai_error"))
         return
+    await wait.delete()
+    await deliver_analysis(message, user, data, state)
+
+
+async def deliver_analysis(message: Message, user: User, data: dict, state: FSMContext | None = None):
     async with Session() as s:
         s.add(Report(user_id=user.id, analysis_json=json.dumps(data, ensure_ascii=False)))
         u = await s.get(User, user.id)
@@ -222,16 +475,77 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
                 s.add(ScoreEntry(user_id=user.id, score=sc["score"]))
                 break
         await s.commit()
-    await wait.delete()
     for part in chunks(format_report(user.lang, data)):
         await message.answer(part)
     if data.get("plan"):
         for part in chunks(t(user.lang, "plan_header") + "\n\n" + data["plan"]):
             await message.answer(part)
-    if data.get("for_specialist"):
-        items = "\n".join(f"• {x}" for x in data["for_specialist"][:10])
-        head = "Стоит разобрать со специалистом:" if user.lang == "ru" else "Worth reviewing with a specialist:"
-        await message.answer(f"{head}\n{items}", reply_markup=specialist_btn(user.lang, "inaccurate_items"))
+    await offer_next(message, user.lang, state, report=data)
+
+
+# ---------- screenshots ----------
+
+async def collect_shot(message: Message, state: FSMContext, user: User, file_id: str):
+    data = await state.get_data()
+    shots = list(data.get("shots") or []) if await state.get_state() == St.shots.state else []
+    if len(shots) >= 8:
+        return
+    shots.append(file_id)
+    await state.set_state(St.shots)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text=f"{t(user.lang, 'btn_shots_go')} ({len(shots)})", callback_data="shots:go")]])
+    text = t(user.lang, "shots_got", n=len(shots))
+    progress_id = data.get("shots_msg") if len(shots) > 1 else None
+    if progress_id:
+        try:
+            await message.bot.edit_message_text(text, chat_id=message.chat.id, message_id=progress_id, reply_markup=kb)
+            await state.update_data(shots=shots)
+            return
+        except Exception:
+            pass
+    sent = await message.answer(text, reply_markup=kb)
+    await state.update_data(shots=shots, shots_msg=sent.message_id)
+
+
+@router.message(F.photo, StateFilter(None, St.shots))
+async def photo_in(message: Message, state: FSMContext):
+    user = await load_user(message.from_user)
+    if await deny_if_no_access(message, user):
+        return
+    await collect_shot(message, state, user, message.photo[-1].file_id)
+
+
+@router.callback_query(F.data == "shots:go")
+async def shots_go(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    user = await load_user(cb.from_user)
+    data = await state.get_data()
+    shots = list(data.get("shots") or [])
+    await state.clear()
+    await cb.answer()
+    if not shots:
+        return
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    async with Session() as s:
+        u = await s.get(User, user.id)
+        if not take_report_quota(u):
+            return await cb.message.answer(t(user.lang, "limit_reports", n=cfg.monthly_report_limit))
+        await s.commit()
+    wait = await cb.message.answer(t(user.lang, "report_wait"))
+    try:
+        images = []
+        for fid in shots:
+            buf = await bot.download(fid)
+            images.append(buf.getvalue())
+        result = await ai.analyze_report_images(user, images)
+        del images
+    except Exception:
+        log.exception("screenshot analysis failed")
+        return await wait.edit_text(t(user.lang, "ai_error"))
+    await wait.delete()
+    await deliver_analysis(cb.message, user, result, state)
 
 
 # ---------- plan ----------
@@ -249,6 +563,72 @@ async def show_plan(message: Message):
     plan = data.get("plan") or t(user.lang, "plan_none")
     for part in chunks(f"{t(user.lang, 'plan_header')} ({rep.created_at:%Y-%m-%d})\n\n{plan}"):
         await message.answer(part)
+
+
+# ---------- readiness check ----------
+
+@router.message(F.text.in_(all_variants("btn_ready")))
+async def readiness_check(message: Message, bot: Bot, state: FSMContext):
+    user = await load_user(message.from_user)
+    if await deny_if_no_access(message, user):
+        return
+    async with Session() as s:
+        rep = await last_report(s, user.id)
+        scores = await score_history(s, user.id)
+    report = insights.report_dict(rep)
+    score = scores[-1].score if scores else None
+    if report is None and score is None:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_quick"), callback_data="qa:start")]])
+        return await message.answer(t(user.lang, "ready_no_data_quick"), reply_markup=kb)
+    card, facts = insights.readiness(user.lang, user.goal, report, score, utcnow().date())
+    await message.answer(card, parse_mode=None)
+    if not user.goal:
+        hint = "Совет: укажите цель в «🎯 Моя цель» — проверка станет точнее." if user.lang == "ru" else \
+            "Tip: set your goal in \"🎯 My goal\" for a more precise check."
+        await message.answer(hint)
+    async with Session() as s:
+        u = await s.get(User, user.id)
+        if not take_message_quota(u):
+            return
+        await s.commit()
+    await bot.send_chat_action(message.chat.id, "typing")
+    ask = ("Readiness check results: " + facts + f". Goal: {user.goal or 'not set'}. "
+           "In 4-6 short sentences: what to fix first for this goal, in what order, and a rough timeline "
+           "(as an estimate, no guarantees). Do not repeat the numbers list. "
+           "Do not mention the authorized user program or the company's specialists and do not add any specialist marker: "
+           "the next step is offered separately. If there are collections, charge-offs or late payments, focus the steps on "
+           "not making things worse (pay on time, don't open new accounts) and do not explain how to dispute or remove them.")
+    try:
+        comment, category = await ai.chat_reply(user, [], ask, rep.analysis_json if rep else None, scores)
+    except Exception:
+        log.exception("readiness comment failed")
+        return await offer_next(message, user.lang, state, report=report)
+    if category == "authorized_user":
+        category = None
+    await message.answer(comment, parse_mode=None,
+                         reply_markup=None)
+    await offer_next(message, user.lang, state, report=report)
+
+
+# ---------- weekly digest on/off ----------
+
+@router.callback_query(F.data == "digest:off")
+async def digest_off(cb: CallbackQuery):
+    async with Session() as s:
+        u = await s.get(User, cb.from_user.id)
+        u.digest_off = True
+        await s.commit()
+    await cb.message.answer(t(u.lang, "digest_off_done"))
+    await cb.answer()
+
+
+@router.message(Command("digest"))
+async def digest_on(message: Message):
+    async with Session() as s:
+        u, _ = await get_or_create_user(s, message.from_user)
+        u.digest_off = False
+        await s.commit()
+    await message.answer(t(u.lang, "digest_on_done"))
 
 
 # ---------- score ----------
@@ -375,6 +755,18 @@ async def remind_save(message: Message, state: FSMContext):
 
 # ---------- lead to specialist (free for everyone) ----------
 
+CATEGORY_RU = {
+    "authorized_user": "💳 Программа authorized user",
+    "negative_items": "⚠️ Негативные записи (collections / charge-off / просрочки)",
+    "inaccurate_items": "Ошибки/неточности в отчёте",
+    "collections": "Коллекции / charge-off",
+    "identity_theft": "Кража личности",
+    "bankruptcy": "Банкротство",
+    "legal": "Юридический вопрос",
+    "debt": "Долги",
+    "other": "Общий вопрос",
+}
+
 @router.message(F.text.in_(all_variants("btn_specialist")))
 async def lead_start_msg(message: Message, state: FSMContext):
     user = await load_user(message.from_user)
@@ -386,21 +778,33 @@ async def lead_start_msg(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("lead:"))
 async def lead_start_cb(cb: CallbackQuery, state: FSMContext):
     user = await load_user(cb.from_user)
-    await state.set_state(St.lead_problem)
-    await state.update_data(category=cb.data.split(":")[1])
-    await cb.message.answer(t(user.lang, "lead_problem"))
+    category = cb.data.split(":")[1]
+    await state.update_data(category=category)
     await cb.answer()
+    if category == "authorized_user":
+        await state.update_data(problem=t(user.lang, "au_problem"))
+        return await ask_phone(cb.message, user.lang, state)
+    if category == "negative_items":
+        items = (await state.get_data()).get("tri_items") or "—"
+        await state.update_data(problem=t(user.lang, "tri_problem", items=items))
+        return await ask_phone(cb.message, user.lang, state)
+    await state.set_state(St.lead_problem)
+    await cb.message.answer(t(user.lang, "lead_problem"))
+
+
+async def ask_phone(message: Message, lang: str, state: FSMContext):
+    await state.set_state(St.lead_phone)
+    kb = ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True, keyboard=[
+        [KeyboardButton(text=t(lang, "btn_share_phone"), request_contact=True)],
+        [KeyboardButton(text=t(lang, "cancel"))]])
+    await message.answer(t(lang, "lead_phone"), reply_markup=kb)
 
 
 @router.message(St.lead_problem)
 async def lead_problem(message: Message, state: FSMContext):
     user = await load_user(message.from_user)
     await state.update_data(problem=(message.text or "")[:2000])
-    await state.set_state(St.lead_phone)
-    kb = ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True, keyboard=[
-        [KeyboardButton(text=t(user.lang, "btn_share_phone"), request_contact=True)],
-        [KeyboardButton(text=t(user.lang, "cancel"))]])
-    await message.answer(t(user.lang, "lead_phone"), reply_markup=kb)
+    await ask_phone(message, user.lang, state)
 
 
 @router.message(St.lead_phone)
@@ -437,7 +841,7 @@ async def lead_time(message: Message, state: FSMContext, bot: Bot):
     if cfg.specialist_chat_id:
         status = "оплачен" if user.sub_until and user.sub_until > utcnow() else ("триал" if in_trial(user) else "без подписки")
         text = (
-            f"🆕 <b>Лид #{lead.id}</b> ({html.escape(lead.category or 'other')})\n"
+            f"🆕 <b>Лид #{lead.id}</b> — {CATEGORY_RU.get(lead.category or 'other', html.escape(lead.category or 'other'))}\n"
             f"Клиент: {html.escape(user.full_name or '')} (@{html.escape(user.username or '—')}, id <code>{user.id}</code>)\n"
             f"Язык: {user.lang} | Доступ: {status}\n"
             f"Телефон: {html.escape(lead.phone or '—')}\nУдобное время: {html.escape(lead.best_time or '—')}\n"
