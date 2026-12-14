@@ -9,6 +9,8 @@ from sqlalchemy import select
 
 from config import cfg
 from db import Payment, Session, User, utcnow
+import alerts
+import referrals
 from texts import t
 
 log = logging.getLogger(__name__)
@@ -93,6 +95,7 @@ async def handle_stripe_event(event, bot) -> None:
                 return
             period_end = obj["lines"]["data"][0]["period"]["end"]
             plan = _plan_from_interval(obj)
+            first_payment = not user.ever_paid
             new_until = datetime.utcfromtimestamp(period_end) + timedelta(days=1)  # 1-day grace
             if not user.sub_until or new_until > user.sub_until:
                 user.sub_until = new_until
@@ -109,6 +112,8 @@ async def handle_stripe_event(event, bot) -> None:
             await bot.send_message(user.id, t(user.lang, "stripe_ok", date=f"{user.sub_until:%Y-%m-%d}"))
         except Exception:
             pass
+        if first_payment:
+            await referrals.reward_referrer(bot, user.id)
         if cfg.specialist_chat_id:
             try:
                 await bot.send_message(
@@ -136,11 +141,14 @@ def make_web_app(bot) -> web.Application:
             event = stripe.Webhook.construct_event(payload, sig, cfg.stripe_webhook_secret)
         except Exception as e:
             log.warning("Bad Stripe webhook: %s", e)
+            alerts.notify("stripe_sig", "🚨 Stripe-вебхук отклонён: неверная подпись. Проверьте STRIPE_WEBHOOK_SECRET "
+                                        "(должен совпадать с Signing secret этого endpoint в Stripe).")
             return web.Response(status=400)
         try:
             await handle_stripe_event(event, bot)
-        except Exception:
+        except Exception as e:
             log.exception("Stripe event failed")
+            alerts.report(e, "Stripe webhook")
             return web.Response(status=500)
         return web.Response(text="ok")
 

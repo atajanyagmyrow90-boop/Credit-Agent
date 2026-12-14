@@ -13,6 +13,7 @@ from sqlalchemy import func, or_, select
 
 from config import cfg
 from db import Lead, Payment, Session, User, extend_subscription, utcnow
+import referrals
 from texts import t
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ async def stats(cb: CallbackQuery):
         paid = await s.scalar(select(func.count(User.id)).where(User.sub_until > now))
         trial_over = await s.scalar(select(func.count(User.id)).where(User.trial_ends_at <= now))
         converted = await s.scalar(select(func.count(User.id)).where(User.trial_ends_at <= now, User.ever_paid.is_(True)))
+        refs = await s.scalar(select(func.count(User.id)).where(User.referred_by.is_not(None)))
         new_week = await s.scalar(select(func.count(User.id)).where(User.created_at > now - timedelta(days=7)))
         leads_new = await s.scalar(select(func.count(Lead.id)).where(Lead.status == "new"))
         leads_month = await s.scalar(select(func.count(Lead.id)).where(Lead.created_at > now - timedelta(days=30)))
@@ -74,6 +76,7 @@ async def stats(cb: CallbackQuery):
         f"В триале: {trial}\nПлатных активных: {paid}\n"
         f"Конверсия триал → оплата: {conv} ({converted} из {trial_over})\n"
         f"Лиды: новых {leads_new}, за 30 дней {leads_month}\n"
+        f"Пришли по приглашению: {refs}\n"
         f"Оплаты за 30 дней: ${revenue:.2f} ({len(pays)} шт.)")
     await cb.answer()
 
@@ -216,11 +219,20 @@ async def lead_action(cb: CallbackQuery):
     action, lid = cb.data.split(":")
     async with Session() as s:
         lead = await s.get(Lead, int(lid))
+        first_take = action == "adm_lead_take" and lead.status == "new"
         if action == "adm_lead_take":
-            lead.status, lead.taken_by = "in_work", cb.from_user.id
+            lead.status, lead.taken_by, lead.taken_at = "in_work", cb.from_user.id, utcnow()
         else:
             lead.status = "closed"
+        client = await s.get(User, lead.user_id)
         await s.commit()
+    if first_take and client:
+        try:
+            await cb.bot.send_message(client.id, t(client.lang, "lead_taken", id=lead.id,
+                                                    name=html.escape(cb.from_user.first_name or ""),
+                                                    time=html.escape(lead.best_time or "—")))
+        except Exception:
+            pass
     who = cb.from_user.full_name
     note = f"\n\n➡️ {'В работе у' if action == 'adm_lead_take' else 'Закрыт:'} {html.escape(who)}"
     try:
@@ -260,6 +272,7 @@ async def zelle_decide(cb: CallbackQuery, bot: Bot):
         if p.status != "pending":
             return await cb.answer(f"Уже обработан: {p.status}", show_alert=True)
         u = await s.get(User, p.user_id)
+        first_payment = not u.ever_paid
         if action == "adm_zelle_ok":
             p.status = "confirmed"
             until = extend_subscription(u, 365, "yearly")
@@ -275,6 +288,8 @@ async def zelle_decide(cb: CallbackQuery, bot: Bot):
         await bot.send_message(u.id, msg)
     except Exception:
         pass
+    if action == "adm_zelle_ok" and first_payment:
+        await referrals.reward_referrer(bot, u.id)
     try:
         if cb.message.caption is not None:
             await cb.message.edit_caption(caption=(cb.message.html_text + note)[:1024])

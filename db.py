@@ -43,6 +43,8 @@ class User(Base):
     digest_off: Mapped[bool] = mapped_column(Boolean, default=False)
     last_digest_at: Mapped[datetime | None] = mapped_column(DateTime)
     accepted_terms_at: Mapped[datetime | None] = mapped_column(DateTime)
+    referred_by: Mapped[int | None] = mapped_column(BigInteger)
+    ref_rewarded: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class ChatMessage(Base):
@@ -82,7 +84,16 @@ class Lead(Base):
     ai_summary: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default="new")  # new / in_work / closed
     taken_by: Mapped[int | None] = mapped_column(BigInteger)
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime)
+    sla_level: Mapped[int] = mapped_column(Integer, default=0)  # 0 none, 1 group reminded, 2 admins alerted
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DeletedUser(Base):
+    """Hash of a deleted Telegram id, so deleting data can't be used to get a new free trial."""
+    __tablename__ = "deleted_users"
+    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class Payment(Base):
@@ -117,6 +128,10 @@ MIGRATIONS = [
     ("users", "digest_off", "BOOLEAN DEFAULT FALSE"),
     ("users", "last_digest_at", "TIMESTAMP"),
     ("users", "accepted_terms_at", "TIMESTAMP"),
+    ("users", "referred_by", "BIGINT"),
+    ("users", "ref_rewarded", "BOOLEAN DEFAULT FALSE"),
+    ("leads", "taken_at", "TIMESTAMP"),
+    ("leads", "sla_level", "INTEGER DEFAULT 0"),
 ]
 
 
@@ -135,13 +150,14 @@ async def get_or_create_user(s: AsyncSession, tg_user, lang: str | None = None) 
     user = await s.get(User, tg_user.id)
     created = False
     if user is None:
+        returning = await s.get(DeletedUser, id_hash(tg_user.id))
         guess = lang or ("ru" if (tg_user.language_code or "").startswith(("ru", "uk", "be", "kk")) else "en")
         user = User(
             id=tg_user.id,
             username=tg_user.username,
             full_name=tg_user.full_name,
             lang=guess,
-            trial_ends_at=utcnow() + timedelta(days=cfg.trial_days),
+            trial_ends_at=utcnow() if returning else utcnow() + timedelta(days=cfg.trial_days),
         )
         s.add(user)
         created = True
@@ -150,6 +166,11 @@ async def get_or_create_user(s: AsyncSession, tg_user, lang: str | None = None) 
         user.full_name = tg_user.full_name
     await s.commit()
     return user, created
+
+
+def id_hash(uid: int) -> str:
+    import hashlib
+    return hashlib.sha256(f"{uid}:{cfg.bot_token.split(':')[-1]}".encode()).hexdigest()
 
 
 def has_access(user: User) -> bool:
@@ -161,12 +182,12 @@ def in_trial(user: User) -> bool:
     return utcnow() < user.trial_ends_at and not (user.sub_until and utcnow() < user.sub_until)
 
 
-def extend_subscription(user: User, days: int, plan: str | None = None) -> datetime:
+def extend_subscription(user: User, days: int, plan: str | None = None, paid: bool = True) -> datetime:
     base = user.sub_until if user.sub_until and user.sub_until > utcnow() else utcnow()
     user.sub_until = base + timedelta(days=days)
     if plan:
         user.sub_plan = plan
-    if days > 0:
+    if days > 0 and paid:
         user.ever_paid = True
     return user.sub_until
 

@@ -48,6 +48,14 @@ class Config:
     company_name = os.environ.get("COMPANY_NAME", "Credit Assistant")
     terms_url = os.environ.get("TERMS_URL", "")  # link to Terms of Use & Privacy Policy page
     company_email = os.environ.get("COMPANY_EMAIL", "")
+    # Lead follow-up: remind the group if a lead isn't taken within N minutes, during working hours
+    lead_sla_minutes = int(os.environ.get("LEAD_SLA_MINUTES", "60"))
+    work_hours = os.environ.get("WORK_HOURS", "9-19")  # local hours, start-end
+    work_days = os.environ.get("WORK_DAYS", "1-6")  # 1=Mon ... 7=Sun
+    work_tz = os.environ.get("WORK_TZ", "America/New_York")
+    # Referral: reward for the referrer when an invited friend pays for the first time
+    referral_credit_cents = int(os.environ.get("REFERRAL_CREDIT_CENTS", "1499"))
+    referral_days = int(os.environ.get("REFERRAL_DAYS", "30"))
     notify_new_users = os.environ.get("NOTIFY_NEW_USERS", "1") not in ("0", "false", "no")
 
     public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")  # https://xxx.up.railway.app

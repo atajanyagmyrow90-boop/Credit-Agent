@@ -12,12 +12,14 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, ReplyKeyboardRemove)
 from pypdf import PdfReader
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 
 import ai
+import alerts
+import referrals
 import insights
 from config import cfg
-from db import (ChatMessage, Lead, Payment, Reminder, Report, ScoreEntry, Session, User, get_or_create_user,
+from db import (ChatMessage, DeletedUser, Lead, id_hash, Payment, Reminder, Report, ScoreEntry, Session, User, get_or_create_user,
                 has_access, in_trial, last_report, recent_messages, score_history, take_message_quota,
                 take_report_quota, utcnow)
 from payments import create_checkout, create_portal, stripe_enabled
@@ -133,8 +135,14 @@ async def deny_if_no_access(message: Message, user: User) -> bool:
 @router.message(CommandStart())
 async def start(message: Message, state: FSMContext):
     await state.clear()
+    payload = (message.text or "").split(maxsplit=1)[1] if len((message.text or "").split()) > 1 else ""
     async with Session() as s:
         user, created = await get_or_create_user(s, message.from_user)
+        if created and payload.startswith("ref_") and payload[4:].isdigit():
+            ref_id = int(payload[4:])
+            if ref_id != user.id and await s.get(User, ref_id):
+                user.referred_by = ref_id
+                await s.commit()
     if created:
         await message.answer(t(user.lang, "choose_lang"), reply_markup=lang_kb())
         return
@@ -416,11 +424,13 @@ def format_report(lang: str, data: dict) -> str:
     if scores:
         lines.append(" • ".join(f"{x.get('bureau')}: {x.get('score')}" for x in scores if x.get("score")))
     labels = {
-        "ru": ["Открытых счетов", "Негативных счетов", "Hard inquiries", "Collections", "Загрузка карт", "Возраст старейшего счёта, лет"],
-        "en": ["Open accounts", "Negative accounts", "Hard inquiries", "Collections", "Card utilization", "Oldest account, years"],
+        "ru": ["Открытых счетов", "Негативных счетов", "Hard inquiries по бюро", "Collections", "Загрузка карт", "Возраст старейшего счёта, лет"],
+        "en": ["Open accounts", "Negative accounts", "Hard inquiries by bureau", "Collections", "Card utilization", "Oldest account, years"],
     }[lang if lang in ("ru", "en") else "en"]
     util = tot.get("utilization_pct")
-    vals = [tot.get("open_accounts"), tot.get("negative_accounts"), tot.get("hard_inquiries"), tot.get("collections"),
+    by = insights.inquiries_by_bureau(data)
+    inq_val = insights.format_by_bureau(by) if by else tot.get("hard_inquiries")
+    vals = [tot.get("open_accounts"), tot.get("negative_accounts"), inq_val, tot.get("collections"),
             f"{util:.0f}%" if isinstance(util, (int, float)) else None, tot.get("oldest_account_years")]
     for label, v in zip(labels, vals):
         if v is not None:
@@ -881,7 +891,72 @@ def sub_kb(user: User) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text=t(user.lang, "btn_pay_zelle"), callback_data="pay:zelle")])
     if user.stripe_customer_id and stripe_enabled():
         rows.append([InlineKeyboardButton(text=t(user.lang, "btn_manage"), callback_data="pay:portal")])
+    rows.append([InlineKeyboardButton(text=t(user.lang, "btn_ref"), callback_data="ref:show")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data == "ref:show")
+@router.message(Command("invite"))
+async def ref_show(event, bot: Bot):
+    message = event.message if isinstance(event, CallbackQuery) else event
+    user = await load_user(event.from_user)
+    me = await bot.get_me()
+    async with Session() as s:
+        n = await s.scalar(select(func.count(User.id)).where(User.referred_by == user.id))
+        paid = await s.scalar(select(func.count(User.id)).where(User.referred_by == user.id, User.ever_paid.is_(True)))
+    link = f"https://t.me/{me.username}?start=ref_{user.id}"
+    await message.answer(t(user.lang, "ref_text", link=link, n=n, paid=paid), disable_web_page_preview=True)
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+
+
+# ---------- delete my data ----------
+
+@router.message(Command("delete_me"))
+async def delete_me(message: Message, state: FSMContext):
+    await state.clear()
+    user = await load_user(message.from_user)
+    if user.stripe_subscription_id:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_manage"), callback_data="pay:portal")]])
+        return await message.answer(t(user.lang, "del_sub_first"), reply_markup=kb)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=t(user.lang, "btn_del_yes"), callback_data="del:yes"),
+        InlineKeyboardButton(text=t(user.lang, "cancel"), callback_data="del:no")]])
+    await message.answer(t(user.lang, "del_confirm"), reply_markup=kb)
+
+
+@router.callback_query(F.data.in_({"del:yes", "del:no"}))
+async def delete_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    user = await load_user(cb.from_user)
+    await cb.answer()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    if cb.data == "del:no":
+        return await cb.message.answer(t(user.lang, "cancelled"))
+    lang, uid = user.lang, user.id
+    async with Session() as s:
+        for model in (ChatMessage, Report, ScoreEntry, Reminder, Lead):
+            await s.execute(delete(model).where(model.user_id == uid))
+        # payments are kept for accounting, without the free-text details
+        await s.execute(update(Payment).where(Payment.user_id == uid).values(reference=None))
+        await s.execute(update(User).where(User.referred_by == uid).values(referred_by=None))
+        u = await s.get(User, uid)
+        if u:
+            await s.delete(u)
+        if not await s.get(DeletedUser, id_hash(uid)):
+            s.add(DeletedUser(id_hash=id_hash(uid)))
+        await s.commit()
+    await state.clear()
+    await cb.message.answer(t(lang, "del_done"), reply_markup=ReplyKeyboardRemove())
+    if cfg.specialist_chat_id:
+        try:
+            await bot.send_message(cfg.specialist_chat_id,
+                                   f"🗑 Клиент id <code>{uid}</code> удалил свои данные в боте. "
+                                   f"Если его данные есть у вас вне бота (CRM, таблицы), удалите их тоже.")
+        except Exception:
+            pass
 
 
 @router.message(F.text.in_(all_variants("btn_sub")))
@@ -907,8 +982,9 @@ async def pay_stripe(cb: CallbackQuery, bot: Bot):
             url = await create_portal(user.id, me.username)
         else:
             url = await create_checkout(user.id, cb.data.split(":")[1], me.username)
-    except Exception:
+    except Exception as e:
         log.exception("stripe error")
+        alerts.report(e, "оплата Stripe (создание ссылки)")
         url = None
     if not url:
         await cb.message.answer(t(user.lang, "pay_unavailable"))

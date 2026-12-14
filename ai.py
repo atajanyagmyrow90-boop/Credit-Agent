@@ -4,9 +4,19 @@ import re
 
 from openai import AsyncOpenAI
 
+import alerts
 from config import cfg
 
 client = AsyncOpenAI(api_key=cfg.openai_api_key or "missing")
+
+
+async def _create(where: str, **kw):
+    """All OpenAI calls go through here so admins get an alert when they fail."""
+    try:
+        return await client.chat.completions.create(**kw)
+    except Exception as e:
+        alerts.report(e, where)
+        raise
 
 LANG_NAME = {"ru": "Russian", "en": "English"}
 
@@ -96,7 +106,7 @@ async def chat_reply(user, history: list, user_text: str, report_json: str | Non
     for m in history:
         messages.append({"role": m.role, "content": m.content})
     messages.append({"role": "user", "content": user_text})
-    resp = await client.chat.completions.create(model=cfg.openai_model, messages=messages, temperature=0.4, max_tokens=1200)
+    resp = await _create("openai", model=cfg.openai_model, messages=messages, temperature=0.4, max_tokens=1200)
     text = (resp.choices[0].message.content or "").strip()
     category = None
     m = ESC_RE.search(text)
@@ -113,10 +123,11 @@ REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from 
  "accounts": [{{"creditor": str, "type": "revolving"|"installment"|"mortgage"|"other", "status": str,
    "balance": number|null, "limit": number|null, "opened": "YYYY-MM"|null, "negative": bool,
    "late_payments": int, "note": str|null}}],
- "hard_inquiries": [{{"creditor": str, "date": "YYYY-MM-DD"|null}}],
+ "hard_inquiries": [{{"creditor": str, "date": "YYYY-MM-DD"|null, "bureau": "Equifax"|"Experian"|"TransUnion"|null}}],
  "collections": [{{"agency": str, "original_creditor": str|null, "amount": number|null, "status": str, "date": "YYYY-MM"|null}}],
  "public_records": [str],
- "totals": {{"open_accounts": int, "negative_accounts": int, "hard_inquiries": int, "collections": int,
+ "totals": {{"open_accounts": int, "negative_accounts": int, "hard_inquiries": int,
+   "hard_inquiries_by_bureau": {{"Equifax": int|null, "Experian": int|null, "TransUnion": int|null}}, "collections": int,
    "revolving_balance": number|null, "revolving_limit": number|null, "utilization_pct": number|null,
    "oldest_account_years": number|null}},
  "for_specialist": [str],
@@ -124,7 +135,13 @@ REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from 
  "plan": str
 }}
 Rules: never include SSN, full account numbers, addresses or date of birth. Mask account numbers.
-Count each hard inquiry once even if it appears for several bureaus; say so if unsure.
+HARD INQUIRIES ARE COUNTED PER BUREAU. List every hard inquiry entry separately for each bureau where it appears:
+the same creditor reported by Equifax, Experian and TransUnion is 3 entries, each with its "bureau". Never deduplicate
+across bureaus. In 3-bureau reports inquiries are often in one table with a column per bureau: create one entry per
+bureau column that has it. If the report section lists inquiries under a bureau heading, use that bureau.
+"hard_inquiries" in totals = total number of entries; "hard_inquiries_by_bureau" = count per bureau (null if that bureau
+is not in the report). Make sure the per-bureau counts match the list. Soft inquiries (promotional, account review) are NOT hard inquiries.
+In summary_text show hard inquiries per bureau (e.g. "Equifax 3, Experian 5, TransUnion 2"), never as one merged number.
 "for_specialist" lists items that need professional review (possible inaccuracies, collections, charge-offs, fraud signs, mixed-file signs).
 "summary_text": in {language}, plain text with "•" bullets, max ~1800 characters: key numbers, what hurts the score most,
 what is already good, what to do first. No dispute letters or templates. No guarantees.
@@ -137,7 +154,7 @@ Client goal: {goal}
 
 async def analyze_report(user, report_text: str) -> dict:
     prompt = REPORT_PROMPT.format(language=LANG_NAME.get(user.lang, "English"), goal=user.goal or "not set")
-    resp = await client.chat.completions.create(
+    resp = await _create("openai", 
         model=cfg.openai_report_model,
         messages=[{"role": "system", "content": prompt}, {"role": "user", "content": report_text[:120000]}],
         response_format={"type": "json_object"},
@@ -158,7 +175,7 @@ async def analyze_report_images(user, images: list[bytes]) -> dict:
     for img in images[:8]:
         b64 = base64.b64encode(img).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}})
-    resp = await client.chat.completions.create(
+    resp = await _create("openai", 
         model=cfg.openai_report_model,
         messages=[{"role": "system", "content": prompt}, {"role": "user", "content": content}],
         response_format={"type": "json_object"},
@@ -170,7 +187,7 @@ async def analyze_report_images(user, images: list[bytes]) -> dict:
 
 async def lead_summary(user, problem: str, history: list, report_json: str | None) -> str:
     convo = "\n".join(f"{m.role}: {m.content[:500]}" for m in history[-10:])
-    resp = await client.chat.completions.create(
+    resp = await _create("openai", 
         model=cfg.openai_model,
         messages=[
             {"role": "system", "content": (

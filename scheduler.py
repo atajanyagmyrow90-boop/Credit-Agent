@@ -8,8 +8,10 @@ from sqlalchemy import select
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+import alerts
 import insights
-from db import Reminder, Session, User, has_access, last_report, score_history, utcnow
+from db import Lead, Reminder, Session, User, has_access, last_report, score_history, utcnow
+from config import cfg
 from texts import t
 
 log = logging.getLogger(__name__)
@@ -75,8 +77,65 @@ async def tick(bot) -> None:
                 await _send(bot, u.id, t(u.lang, "nudge_report"))
             await s.commit()
 
+    await lead_followups(bot, now)
+
     if now.weekday() == 0 and now.hour >= 14:
         await send_digests(bot, now)
+
+
+def _range(spec: str, default: tuple[int, int]) -> tuple[int, int]:
+    try:
+        a, b = (int(x) for x in spec.split("-"))
+        return a, b
+    except Exception:
+        return default
+
+
+def in_work_hours(now_utc) -> bool:
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    try:
+        local = now_utc.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(cfg.work_tz))
+    except Exception:
+        local = now_utc
+    h1, h2 = _range(cfg.work_hours, (9, 19))
+    d1, d2 = _range(cfg.work_days, (1, 6))
+    return d1 <= local.isoweekday() <= d2 and h1 <= local.hour < h2
+
+
+async def lead_followups(bot, now) -> int:
+    """Remind the group about untaken leads; escalate to admins later. Only during working hours."""
+    if not cfg.specialist_chat_id or not in_work_hours(now):
+        return 0
+    sla = timedelta(minutes=cfg.lead_sla_minutes)
+    sent = 0
+    async with Session() as s:
+        leads = (await s.execute(select(Lead).where(Lead.status == "new"))).scalars().all()
+        for lead in leads:
+            age = now - lead.created_at
+            mins = int(age.total_seconds() // 60)
+            if lead.sla_level == 0 and age >= sla:
+                lead.sla_level = 1
+                kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="🙋 Беру в работу", callback_data=f"adm_lead_take:{lead.id}")]])
+                try:
+                    await bot.send_message(cfg.specialist_chat_id,
+                                           f"⏰ Лид #{lead.id} ждёт уже {mins} мин. Тел.: {lead.phone or '—'}, "
+                                           f"удобное время: {lead.best_time or '—'}", reply_markup=kb, parse_mode=None)
+                    sent += 1
+                except Exception:
+                    pass
+            elif lead.sla_level == 1 and age >= sla * 4:
+                lead.sla_level = 2
+                for uid in cfg.admin_ids:
+                    try:
+                        await bot.send_message(uid, f"🚨 Лид #{lead.id} никто не взял уже {mins // 60} ч {mins % 60} мин. "
+                                                    f"Откройте /admin → Новые лиды.", parse_mode=None)
+                        sent += 1
+                    except Exception:
+                        pass
+        await s.commit()
+    return sent
 
 
 async def send_digests(bot, now) -> int:
@@ -109,10 +168,11 @@ async def send_digests(bot, now) -> int:
     return sent
 
 
-async def run_scheduler(bot, every_seconds: int = 1800) -> None:
+async def run_scheduler(bot, every_seconds: int = 600) -> None:
     while True:
         try:
             await tick(bot)
-        except Exception:
+        except Exception as e:
             log.exception("scheduler tick failed")
+            alerts.report(e, "планировщик")
         await asyncio.sleep(every_seconds)

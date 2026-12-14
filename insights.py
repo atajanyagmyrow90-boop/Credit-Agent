@@ -37,13 +37,64 @@ def _parse_date(value) -> date | None:
     return None
 
 
+BUREAUS = ("Equifax", "Experian", "TransUnion")
+SHORT = {"Equifax": "EQ", "Experian": "EX", "TransUnion": "TU"}
+
+
+def _bureau(name) -> str | None:
+    n = (name or "").lower()
+    for b in BUREAUS:
+        if b.lower()[:5] in n:
+            return b
+    return None
+
+
+def inquiries_by_bureau(report: dict, today: date | None = None) -> dict | None:
+    """Hard inquiries per bureau. With today: only those from the last 12 months (the ones that affect the score)."""
+    inq = report.get("hard_inquiries") or []
+    with_bureau = [i for i in inq if _bureau(i.get("bureau"))]
+    if with_bureau and (today is None or all(_parse_date(i.get("date")) for i in with_bureau)):
+        counts = {}
+        for i in with_bureau:
+            if today is not None and today - _parse_date(i.get("date")) > timedelta(days=365):
+                continue
+            b = _bureau(i.get("bureau"))
+            counts[b] = counts.get(b, 0) + 1
+        present = {_bureau(i.get("bureau")) for i in with_bureau}
+        return {b: counts.get(b, 0) for b in BUREAUS if b in present}
+    if today is None:
+        by = (report.get("totals") or {}).get("hard_inquiries_by_bureau") or {}
+        clean = {b: by.get(b) for b in BUREAUS if isinstance(by.get(b), int)}
+        return clean or None
+    return None
+
+
+def format_by_bureau(counts: dict) -> str:
+    return " · ".join(f"{SHORT[b]} {n}" for b, n in counts.items())
+
+
 def inquiries_last_12m(report: dict, today: date) -> int | None:
+    """Worst bureau's count for the last 12 months: each bureau's score sees only its own inquiries."""
+    by = inquiries_by_bureau(report, today)
+    if by:
+        return max(by.values())
     inq = report.get("hard_inquiries") or []
     dated = [_parse_date(i.get("date")) for i in inq]
     if inq and all(dated):
         return sum(1 for d in dated if today - d <= timedelta(days=365))
+    by_all = inquiries_by_bureau(report)
+    if by_all:
+        return max(by_all.values())
     total = (report.get("totals") or {}).get("hard_inquiries")
     return total if isinstance(total, int) else None
+
+
+def inquiries_label(report: dict, today: date) -> str | None:
+    by = inquiries_by_bureau(report, today)
+    if by:
+        return format_by_bureau(by)
+    n = inquiries_last_12m(report, today)
+    return str(n) if n is not None else None
 
 
 def readiness(lang: str, goal_text: str | None, report: dict | None, score: int | None, today: date,
@@ -76,10 +127,11 @@ def readiness(lang: str, goal_text: str | None, report: dict | None, score: int 
             rows.append(f"{light} Загрузка карт {util:.0f}% (лучше до 10%)" if ru else f"{light} Card utilization {util:.0f}% (best under 10%)")
         inq = inquiries_last_12m(report, today)
         if inq is not None:
+            label = inquiries_label(report, today)
             light = G if inq <= 1 else (Y if inq <= 3 else R)
             lights.append(light)
-            facts.append(f"hard inquiries in last 12 months: {inq}")
-            rows.append(f"{light} Hard inquiries за 12 мес: {inq}" if ru else f"{light} Hard inquiries in 12 months: {inq}")
+            facts.append(f"hard inquiries in last 12 months by bureau: {label}")
+            rows.append(f"{light} Hard inquiries за 12 мес: {label}" if ru else f"{light} Hard inquiries in 12 months: {label}")
         coll = tot.get("collections")
         neg = tot.get("negative_accounts")
         if isinstance(coll, int) or isinstance(neg, int):
@@ -153,14 +205,23 @@ def weekly_digest(lang: str, goal_text: str | None, report: dict | None, report_
                 items.append(f"• {r.card_name}: выписка {st:%d.%m}. Погасите баланс до 10% лимита заранее."
                              if ru else f"• {r.card_name}: statement closes {st:%b %d}. Pay it down below 10% of the limit beforehand.")
 
+    aging = {}
     for inq in (report or {}).get("hard_inquiries") or []:
         d = _parse_date(inq.get("date"))
         if not d:
             continue
         stop_scoring = d + timedelta(days=365)
         if today < stop_scoring <= today + timedelta(days=60):
-            items.append(f"• Запрос {inq.get('creditor')} перестанет влиять на скор примерно {stop_scoring:%d.%m.%Y}."
-                         if ru else f"• The {inq.get('creditor')} inquiry should stop affecting your score around {stop_scoring:%b %d, %Y}.")
+            name = (inq.get("creditor") or "").strip()
+            key = (name.upper(), stop_scoring)
+            b = _bureau(inq.get("bureau"))
+            entry = aging.setdefault(key, [name, set()])
+            if b:
+                entry[1].add(SHORT[b])
+    for (_, stop_scoring), (creditor, bureaus) in sorted(aging.items(), key=lambda x: x[0][1]):
+        where = f" ({', '.join(sorted(bureaus))})" if bureaus else ""
+        items.append(f"• Запрос {creditor}{where} перестанет влиять на скор примерно {stop_scoring:%d.%m.%Y}."
+                     if ru else f"• The {creditor}{where} inquiry should stop affecting your score around {stop_scoring:%b %d, %Y}.")
 
     if len(scores) >= 2:
         delta = scores[-1].score - scores[0].score
@@ -239,7 +300,8 @@ def triage(lang: str, report: dict | None = None, qa_totals: dict | None = None,
             reasons.append(f"высокая загрузка карт ({util:.0f}%)" if ru else f"high card utilization ({util:.0f}%)")
         inq = inquiries_last_12m(report, today)
         if inq:
-            reasons.append(f"hard inquiries за 12 мес: {inq}" if ru else f"hard inquiries in 12 months: {inq}")
+            label = inquiries_label(report, today)
+            reasons.append(f"hard inquiries за 12 мес ({label})" if ru else f"hard inquiries in 12 months ({label})")
         return {"level": "serious" if items else "improve", "items": items, "reasons": reasons}
 
     if qa_totals is not None:

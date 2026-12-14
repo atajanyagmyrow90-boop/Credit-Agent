@@ -8,6 +8,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, Message
 from aiohttp import web
 
+import alerts
 import handlers_admin
 import handlers_user
 from config import cfg
@@ -39,6 +40,7 @@ async def main() -> None:
         raise SystemExit("BOT_TOKEN is not set")
     await init_db()
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode="HTML"))
+    alerts.BOT = bot
     dp = Dispatcher(storage=MemoryStorage())
     dp.message.outer_middleware(ResetStateOnMenu())
     dp.include_router(handlers_admin.router)  # admin first: its states must win
@@ -51,7 +53,9 @@ async def main() -> None:
         BotCommand(command="subscription", description="Subscription / Подписка"),
         BotCommand(command="language", description="Language / Язык"),
         BotCommand(command="digest", description="Weekly digest on / Включить сводки"),
+        BotCommand(command="invite", description="Invite a friend / Пригласить друга"),
         BotCommand(command="terms", description="Terms / Условия"),
+        BotCommand(command="delete_me", description="Delete my data / Удалить мои данные"),
         BotCommand(command="cancel", description="Cancel / Отмена"),
     ])
 

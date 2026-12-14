@@ -299,6 +299,30 @@ T["ru"].update({
     "tri_unknown": ("Пока непонятно, есть ли в истории негативные записи (коллекции, charge-off, просрочки) — от этого зависит, что делать дальше. "
                     "Загрузите отчёт или скриншоты: я проверю и подскажу следующий шаг."),
 })
+T["ru"].update({
+    "lead_taken": "👨‍💼 Ваша заявка №{id} в работе: специалист {name} свяжется с вами в удобное время ({time}).",
+    "btn_ref": "🎁 Пригласить друга",
+    "ref_text": ("🎁 Пригласите друга по вашей ссылке:\n{link}\n\n"
+                 "Когда друг оформит подписку, вы получите месяц бесплатно.\n\nПриглашено: {n} · оформили подписку: {paid}"),
+    "ref_reward": "🎁 Ваш друг оформил подписку — дарим вам месяц бесплатно! {detail}",
+    "del_confirm": ("Удалить все ваши данные? Будут удалены: история сообщений, разборы отчётов, скор, цель, напоминания и заявки. "
+                    "Действие необратимо, бесплатный период повторно не предоставляется."),
+    "btn_del_yes": "🗑 Да, удалить",
+    "del_done": "Ваши данные удалены. Чтобы снова пользоваться ботом, нажмите /start.",
+    "del_sub_first": "Сначала отмените подписку по карте, чтобы не было списаний, а потом повторите /delete_me.",
+})
+T["en"].update({
+    "lead_taken": "👨‍💼 Your request #{id} is in progress: specialist {name} will contact you at a convenient time ({time}).",
+    "btn_ref": "🎁 Invite a friend",
+    "ref_text": ("🎁 Invite a friend with your link:\n{link}\n\n"
+                 "When your friend subscribes, you get a month free.\n\nInvited: {n} · subscribed: {paid}"),
+    "ref_reward": "🎁 Your friend subscribed, so you get a free month! {detail}",
+    "del_confirm": ("Delete all your data? This removes your message history, report reviews, scores, goal, reminders and requests. "
+                    "This can't be undone, and the free period isn't given again."),
+    "btn_del_yes": "🗑 Yes, delete",
+    "del_done": "Your data has been deleted. To use the bot again, tap /start.",
+    "del_sub_first": "Please cancel your card subscription first so you aren't charged, then run /delete_me again.",
+})
 T["en"].update({
     "tri_serious": ("⚠️ Your credit history has items that {company} specialists work on:\n{items}\n\n"
                     "These are what pull your score down the most. A specialist will review them with you for free and explain the options. "
