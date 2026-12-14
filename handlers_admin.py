@@ -1,6 +1,7 @@
 """Admin panel (/admin) and staff actions on leads and Zelle payments."""
 import asyncio
 import html
+import json
 import logging
 from datetime import timedelta
 
@@ -12,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from sqlalchemy import func, or_, select
 
 from config import cfg
-from db import Lead, Payment, Session, User, extend_subscription, utcnow
+from db import Lead, Payment, Report, Session, User, extend_subscription, utcnow
 import referrals
 import staff
 from texts import t
@@ -207,6 +208,31 @@ async def block(cb: CallbackQuery):
 
 # ---------- leads ----------
 
+async def send_lead_report(bot, lead_id: int, to_user: int) -> str:
+    """Sends the client's shared report to one staff member's private chat. Returns a status for the button answer."""
+    from aiogram.types import InputMediaPhoto
+    async with Session() as s:
+        lead = await s.get(Lead, lead_id)
+        rep = await s.get(Report, lead.report_id) if lead and lead.report_id else None
+    if not rep or not rep.source_file_ids:
+        return "none"
+    ids = json.loads(rep.source_file_ids)
+    head = (f"📎 Отчёт клиента по лиду #{lead_id} ({'PDF' if rep.source_kind == 'pdf' else 'скриншоты'}, "
+            f"загружен {rep.created_at:%Y-%m-%d}). Конфиденциально: не пересылайте его в общие чаты.")
+    try:
+        await bot.send_message(to_user, head)
+        if rep.source_kind == "pdf":
+            for fid in ids:
+                await bot.send_document(to_user, fid)
+        elif len(ids) == 1:
+            await bot.send_photo(to_user, ids[0])
+        else:
+            await bot.send_media_group(to_user, [InputMediaPhoto(media=f) for f in ids[:10]])
+        return "sent"
+    except Exception as e:
+        log.warning("report to %s failed: %s", to_user, e)
+        return "blocked"
+
 @router.callback_query(F.data == "adm:leads")
 async def leads(cb: CallbackQuery):
     if not cfg.is_staff(cb.from_user.id):
@@ -217,8 +243,9 @@ async def leads(cb: CallbackQuery):
         await cb.message.answer("Открытых лидов нет.")
         return await cb.answer()
     for l in rows:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[B("🙋 Беру", f"adm_lead_take:{l.id}"), B("✅ Закрыть", f"adm_lead_close:{l.id}"),
-                                                    B("👤 Клиент", f"adm_u:{l.user_id}")]])
+        row = [B("🙋 Беру", f"adm_lead_take:{l.id}"), B("✅ Закрыть", f"adm_lead_close:{l.id}"), B("👤 Клиент", f"adm_u:{l.user_id}")]
+        rows = [row] + ([[B("📎 Отчёт", f"adm_lead_report:{l.id}")]] if l.report_id else [])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
         await cb.message.answer(
             f"#{l.id} [{l.status}] {l.created_at:%Y-%m-%d} {html.escape(l.category or '')}\n"
             f"Тел.: {html.escape(l.phone or '—')} | {html.escape(l.best_time or '')}\n{html.escape(l.problem[:400])}",
@@ -240,6 +267,9 @@ async def lead_action(cb: CallbackQuery):
             lead.status = "closed"
         client = await s.get(User, lead.user_id)
         await s.commit()
+    report_status = None
+    if action == "adm_lead_take" and lead.report_id:
+        report_status = await send_lead_report(cb.bot, lead.id, cb.from_user.id)
     if first_take and client:
         try:
             await cb.bot.send_message(client.id, t(client.lang, "lead_taken", id=lead.id,
@@ -254,7 +284,22 @@ async def lead_action(cb: CallbackQuery):
             await cb.message.edit_text(cb.message.html_text + note, reply_markup=cb.message.reply_markup if action == "adm_lead_take" else None)
     except Exception:
         pass
+    if report_status == "blocked":
+        return await cb.answer("Взято. Чтобы получить отчёт клиента, откройте личный чат с ботом, нажмите /start "
+                               "и затем «📎 Отчёт» в /admin → Новые лиды.", show_alert=True)
+    if report_status == "sent":
+        return await cb.answer("Взято. Отчёт клиента отправлен вам в личку с ботом.", show_alert=True)
     await cb.answer("Готово")
+
+
+@router.callback_query(F.data.startswith("adm_lead_report:"))
+async def lead_report_again(cb: CallbackQuery):
+    if not cfg.is_staff(cb.from_user.id):
+        return await cb.answer("Нет доступа", show_alert=True)
+    status = await send_lead_report(cb.bot, int(cb.data.split(":")[1]), cb.from_user.id)
+    msg = {"sent": "Отчёт отправлен вам в личку с ботом.", "none": "Клиент не передавал отчёт по этой заявке.",
+           "blocked": "Не могу написать вам в личку: откройте чат с ботом и нажмите /start."}[status]
+    await cb.answer(msg, show_alert=True)
 
 
 # ---------- Zelle confirmations ----------

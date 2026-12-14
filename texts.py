@@ -232,11 +232,11 @@ T = {
 
 T["ru"].update({
     "report_intro": ("Пришлите кредитный отчёт PDF-файлом или скриншоты (Credit Karma, Experian, приложение банка) — я разберу.\n\n"
-                     "Файлы не сохраняются: я храню только итоги разбора."),
+                     "Файл остаётся в Telegram. Специалисту компании он передаётся только с вашего согласия, когда вы оставляете заявку."),
     "terms_prompt": ("Перед началом — коротко об условиях:\n"
                      "• я ИИ-ассистент и даю образовательную информацию, а не юридическую или финансовую консультацию;\n"
                      "• я не гарантирую удаление записей из отчёта или рост скора;\n"
-                     "• ваши данные используются только для работы ассистента и связи со специалистом, PDF и скриншоты не хранятся;\n"
+                     "• ваши данные используются только для работы ассистента и связи со специалистом; отчёт передаётся специалисту только с вашего согласия;\n"
                      "• для ответов используется сервис OpenAI;\n"
                      "• через {trial} дней — подписка {monthly}/мес, её можно отменить в любой момент.\n\n"
                      "{terms_link}Нажимая «Принимаю», вы соглашаетесь с условиями использования и политикой конфиденциальности."),
@@ -250,7 +250,7 @@ T["ru"].update({
                    "3. Подписка: {trial} дней бесплатно, затем {monthly}/мес или {yearly}/год. Отмена — в любой момент через «💳 Подписка»; доступ сохраняется до конца оплаченного периода.\n"
                    "4. Услуги специалистов компании оформляются отдельным письменным договором.\n"
                    "5. Данные: имя и username Telegram, ответы в анкете, телефон (если оставите), итоги разбора отчёта, история сообщений. "
-                   "Файлы отчётов не хранятся. Данные не продаются; для ответов используется OpenAI. Удалить данные: напишите специалисту.\n"
+                   "Файлы отчётов остаются в Telegram и передаются специалисту только с вашего согласия. Данные не продаются; для ответов используется OpenAI. Удалить данные: напишите специалисту.\n"
                    "6. Не отправляйте SSN, полные номера счетов и пароли.\n{contact}"),
     "qa_intro": "Давайте за минуту оценим вашу ситуацию — 5 вопросов, отвечайте кнопками. Отчёт пока не нужен.",
     "qa_q_score": "1/5. Какой у вас примерно кредитный скор?",
@@ -311,6 +311,20 @@ T["ru"].update({
     "del_done": "Ваши данные удалены. Чтобы снова пользоваться ботом, нажмите /start.",
     "del_sub_first": "Сначала отмените подписку по карте, чтобы не было списаний, а потом повторите /delete_me.",
 })
+T["ru"].update({
+    "share_ask": ("Передать специалисту ваш отчёт от {date} ({kind}), чтобы он сразу его посмотрел? "
+                  "Его увидит только специалист, который возьмёт вашу заявку."),
+    "btn_share_yes": "✅ Да, передать",
+    "btn_share_no": "Нет",
+    "kind_pdf": "PDF", "kind_photos": "скриншоты",
+})
+T["en"].update({
+    "share_ask": ("Share your report from {date} ({kind}) with the specialist so they can review it right away? "
+                  "Only the specialist who takes your request will see it."),
+    "btn_share_yes": "✅ Yes, share it",
+    "btn_share_no": "No",
+    "kind_pdf": "PDF", "kind_photos": "screenshots",
+})
 T["en"].update({
     "lead_taken": "👨‍💼 Your request #{id} is in progress: specialist {name} will contact you at a convenient time ({time}).",
     "btn_ref": "🎁 Invite a friend",
@@ -346,11 +360,11 @@ T["en"].update({
 })
 T["en"].update({
     "report_intro": ("Send your credit report as a PDF or screenshots (Credit Karma, Experian, your bank app) and I'll review it.\n\n"
-                     "Files aren't stored; I keep only the review results."),
+                     "The file stays in Telegram. It's shared with a company specialist only with your consent, when you submit a request."),
     "terms_prompt": ("Before we start, the key terms:\n"
                      "• I'm an AI assistant providing educational information, not legal or financial advice;\n"
                      "• I don't guarantee removal of items or any score increase;\n"
-                     "• your data is used only to run the assistant and connect you with a specialist; PDFs and screenshots aren't stored;\n"
+                     "• your data is used only to run the assistant and connect you with a specialist; your report is shared with a specialist only with your consent;\n"
                      "• answers are generated with OpenAI;\n"
                      "• after {trial} days the subscription is {monthly}/month; cancel any time.\n\n"
                      "{terms_link}By tapping \"I agree\" you accept the Terms of Use and Privacy Policy."),
@@ -364,7 +378,7 @@ T["en"].update({
                    "3. Subscription: {trial} days free, then {monthly}/month or {yearly}/year. Cancel any time under \"💳 Subscription\"; access lasts until the end of the paid period.\n"
                    "4. Services of the company's specialists require a separate written contract.\n"
                    "5. Data: Telegram name and username, questionnaire answers, phone (if provided), report review results, message history. "
-                   "Report files aren't stored. Data is not sold; answers are generated with OpenAI. To delete your data, contact a specialist.\n"
+                   "Report files stay in Telegram and are shared with a specialist only with your consent. Data is not sold; answers are generated with OpenAI. To delete your data, contact a specialist.\n"
                    "6. Do not send your SSN, full account numbers or passwords.\n{contact}"),
     "qa_intro": "Let's assess your situation in a minute: 5 questions, answer with buttons. No report needed yet.",
     "qa_q_score": "1/5. What's your approximate credit score?",

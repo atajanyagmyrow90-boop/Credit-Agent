@@ -1,5 +1,6 @@
 """Client-facing handlers."""
 import html
+from datetime import timedelta
 import io
 import json
 import logging
@@ -37,6 +38,7 @@ class St(StatesGroup):
     lead_problem = State()
     lead_phone = State()
     lead_time = State()
+    lead_share = State()
     zelle_ref = State()
     fw = State()
     shots = State()
@@ -469,12 +471,14 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
         await wait.edit_text(t(user.lang, "ai_error"))
         return
     await wait.delete()
-    await deliver_analysis(message, user, data, state)
+    await deliver_analysis(message, user, data, state, source_kind="pdf", file_ids=[doc.file_id])
 
 
-async def deliver_analysis(message: Message, user: User, data: dict, state: FSMContext | None = None):
+async def deliver_analysis(message: Message, user: User, data: dict, state: FSMContext | None = None,
+                           source_kind: str | None = None, file_ids: list[str] | None = None):
     async with Session() as s:
-        s.add(Report(user_id=user.id, analysis_json=json.dumps(data, ensure_ascii=False)))
+        s.add(Report(user_id=user.id, analysis_json=json.dumps(data, ensure_ascii=False), source_kind=source_kind,
+                     source_file_ids=json.dumps(file_ids) if file_ids else None))
         u = await s.get(User, user.id)
         u.last_report_at = utcnow()
         for sc in data.get("scores") or []:
@@ -552,7 +556,7 @@ async def shots_go(cb: CallbackQuery, state: FSMContext, bot: Bot):
         log.exception("screenshot analysis failed")
         return await wait.edit_text(t(user.lang, "ai_error"))
     await wait.delete()
-    await deliver_analysis(cb.message, user, result, state)
+    await deliver_analysis(cb.message, user, result, state, source_kind="photos", file_ids=shots)
 
 
 # ---------- plan ----------
@@ -826,6 +830,32 @@ async def lead_phone(message: Message, state: FSMContext):
 @router.message(St.lead_time)
 async def lead_time(message: Message, state: FSMContext, bot: Bot):
     user = await load_user(message.from_user)
+    await state.update_data(best_time=(message.text or "")[:128])
+    async with Session() as s:
+        rep = await last_report(s, user.id)
+    if rep and rep.source_file_ids and utcnow() - rep.created_at < timedelta(days=120):
+        await state.set_state(St.lead_share)
+        kind = t(user.lang, "kind_photos" if rep.source_kind == "photos" else "kind_pdf")
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=t(user.lang, "btn_share_yes"), callback_data=f"leadshare:{rep.id}"),
+            InlineKeyboardButton(text=t(user.lang, "btn_share_no"), callback_data="leadshare:no")]])
+        return await message.answer(t(user.lang, "share_ask", date=f"{rep.created_at:%Y-%m-%d}", kind=kind), reply_markup=kb)
+    await finish_lead(message, user, state, bot, share_report_id=None)
+
+
+@router.callback_query(St.lead_share, F.data.startswith("leadshare:"))
+async def lead_share(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    user = await load_user(cb.from_user)
+    await cb.answer()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    choice = cb.data.split(":")[1]
+    await finish_lead(cb.message, user, state, bot, share_report_id=int(choice) if choice.isdigit() else None)
+
+
+async def finish_lead(message: Message, user: User, state: FSMContext, bot: Bot, share_report_id: int | None):
     data = await state.get_data()
     await state.clear()
     async with Session() as s:
@@ -837,28 +867,39 @@ async def lead_time(message: Message, state: FSMContext, bot: Bot):
         log.exception("lead summary failed")
         summary = ""
     async with Session() as s:
+        shared = await s.get(Report, share_report_id) if share_report_id else None
+        if shared and shared.user_id != user.id:
+            shared = None
         lead = Lead(user_id=user.id, category=data.get("category"), problem=data.get("problem", ""),
-                    phone=data.get("phone"), best_time=(message.text or "")[:128], ai_summary=summary)
+                    phone=data.get("phone"), best_time=data.get("best_time"), ai_summary=summary,
+                    report_id=shared.id if shared else None)
         s.add(lead)
         u = await s.get(User, user.id)
         if data.get("phone"):
             u.phone = data["phone"]
         await s.commit()
     await message.answer(t(user.lang, "lead_done", id=lead.id), reply_markup=main_kb(user.lang))
-    if True:
-        status = "оплачен" if user.sub_until and user.sub_until > utcnow() else ("триал" if in_trial(user) else "без подписки")
-        text = (
-            f"🆕 <b>Лид #{lead.id}</b> — {CATEGORY_RU.get(lead.category or 'other', html.escape(lead.category or 'other'))}\n"
-            f"Клиент: {html.escape(user.full_name or '')} (@{html.escape(user.username or '—')}, id <code>{user.id}</code>)\n"
-            f"Язык: {user.lang} | Доступ: {status}\n"
-            f"Телефон: {html.escape(lead.phone or '—')}\nУдобное время: {html.escape(lead.best_time or '—')}\n"
-            f"Цель: {html.escape(user.goal or '—')}\n\n"
-            f"<b>Проблема:</b> {html.escape(lead.problem)}\n\n<b>Сводка ИИ:</b>\n{html.escape(summary or '—')}"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🙋 Беру в работу", callback_data=f"adm_lead_take:{lead.id}"),
-            InlineKeyboardButton(text="✅ Закрыть", callback_data=f"adm_lead_close:{lead.id}")]])
-        await staff.post(bot, text[:4000], reply_markup=kb, copy_to_admins=cfg.lead_notify_admins)
+    status = "оплачен" if user.sub_until and user.sub_until > utcnow() else ("триал" if in_trial(user) else "без подписки")
+    if shared:
+        n = len(json.loads(shared.source_file_ids or "[]"))
+        what = "PDF" if shared.source_kind == "pdf" else f"скриншоты ({n} шт.)"
+        report_line = f"📎 Отчёт: {what} от {shared.created_at:%Y-%m-%d} — клиент разрешил передать. Придёт в личку тому, кто возьмёт заявку."
+    elif rep and rep.source_file_ids:
+        report_line = "📎 Отчёт: есть, но клиент не разрешил его передавать."
+    else:
+        report_line = "📎 Отчёт: клиент не загружал."
+    text = (
+        f"🆕 <b>Лид #{lead.id}</b> — {CATEGORY_RU.get(lead.category or 'other', html.escape(lead.category or 'other'))}\n"
+        f"Клиент: {html.escape(user.full_name or '')} (@{html.escape(user.username or '—')}, id <code>{user.id}</code>)\n"
+        f"Язык: {user.lang} | Доступ: {status}\n"
+        f"Телефон: {html.escape(lead.phone or '—')}\nУдобное время: {html.escape(lead.best_time or '—')}\n"
+        f"Цель: {html.escape(user.goal or '—')}\n{report_line}\n\n"
+        f"<b>Проблема:</b> {html.escape(lead.problem)}\n\n<b>Сводка ИИ:</b>\n{html.escape(summary or '—')}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🙋 Беру в работу", callback_data=f"adm_lead_take:{lead.id}"),
+        InlineKeyboardButton(text="✅ Закрыть", callback_data=f"adm_lead_close:{lead.id}")]])
+    await staff.post(bot, text[:4000], reply_markup=kb, copy_to_admins=cfg.lead_notify_admins)
 
 
 # ---------- subscription ----------

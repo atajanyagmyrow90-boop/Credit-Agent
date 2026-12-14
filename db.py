@@ -57,11 +57,14 @@ class ChatMessage(Base):
 
 
 class Report(Base):
-    """Only the structured analysis is stored, never the PDF itself."""
+    """The structured analysis. The file itself stays on Telegram's servers; only its Telegram file_id is kept,
+    so it can be forwarded to the specialist who takes the client's request, if the client agrees."""
     __tablename__ = "reports"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     analysis_json: Mapped[str] = mapped_column(Text)
+    source_kind: Mapped[str | None] = mapped_column(String(16))  # pdf / photos
+    source_file_ids: Mapped[str | None] = mapped_column(Text)  # JSON list of Telegram file_ids
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -86,6 +89,7 @@ class Lead(Base):
     taken_by: Mapped[int | None] = mapped_column(BigInteger)
     taken_at: Mapped[datetime | None] = mapped_column(DateTime)
     sla_level: Mapped[int] = mapped_column(Integer, default=0)  # 0 none, 1 group reminded, 2 admins alerted
+    report_id: Mapped[int | None] = mapped_column(Integer)  # report the client agreed to share
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -132,6 +136,9 @@ MIGRATIONS = [
     ("users", "ref_rewarded", "BOOLEAN DEFAULT FALSE"),
     ("leads", "taken_at", "TIMESTAMP"),
     ("leads", "sla_level", "INTEGER DEFAULT 0"),
+    ("leads", "report_id", "INTEGER"),
+    ("reports", "source_kind", "VARCHAR(16)"),
+    ("reports", "source_file_ids", "TEXT"),
 ]
 
 
