@@ -23,7 +23,7 @@ import staff
 import insights
 from config import cfg
 from db import (ChatMessage, DeletedUser, Lead, id_hash, Payment, Reminder, Report, ScoreEntry, Session, User, get_or_create_user,
-                has_access, in_trial, last_report, recent_messages, score_history, take_message_quota,
+                has_access, in_trial, is_paid, last_report, message_limit, report_limit, recent_messages, score_history, take_message_quota,
                 take_report_quota, utcnow)
 from payments import create_checkout, create_portal, stripe_enabled
 from texts import T, all_variants, t
@@ -99,6 +99,17 @@ def chunks(text: str, size: int = 3900):
         cut = cut if cut > 0 else size
         yield text[:cut]
         text = text[cut:].lstrip("\n")
+
+
+def limit_text(user: User, kind: str) -> str:
+    """Limit reached message; free/trial users also see the bigger subscriber limit."""
+    if kind == "reports":
+        text = t(user.lang, "limit_reports", n=report_limit(user))
+        upsell = t(user.lang, "limit_upsell_reports", n=cfg.paid_monthly_report_limit)
+    else:
+        text = t(user.lang, "limit_msgs", n=message_limit(user))
+        upsell = t(user.lang, "limit_upsell_msgs", n=cfg.paid_daily_message_limit)
+    return text if is_paid(user) else f"{text}\n\n{upsell}"
 
 
 async def load_user(tg_user) -> User:
@@ -460,7 +471,7 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
     async with Session() as s:
         u = await s.get(User, user.id)
         if not take_report_quota(u):
-            return await message.answer(t(user.lang, "limit_reports", n=cfg.monthly_report_limit))
+            return await message.answer(limit_text(user, "reports"))
         await s.commit()
     wait = await message.answer(t(user.lang, "report_wait"))
     try:
@@ -547,7 +558,7 @@ async def shots_go(cb: CallbackQuery, state: FSMContext, bot: Bot):
     async with Session() as s:
         u = await s.get(User, user.id)
         if not take_report_quota(u):
-            return await cb.message.answer(t(user.lang, "limit_reports", n=cfg.monthly_report_limit))
+            return await cb.message.answer(limit_text(user, "reports"))
         await s.commit()
     wait = await cb.message.answer(t(user.lang, "report_wait"))
     try:
@@ -1128,7 +1139,7 @@ async def ai_chat(message: Message, bot: Bot):
     async with Session() as s:
         u = await s.get(User, user.id)
         if not take_message_quota(u):
-            return await message.answer(t(user.lang, "limit_msgs", n=cfg.daily_message_limit))
+            return await message.answer(limit_text(user, "msgs"))
         await s.commit()
         history = await recent_messages(s, user.id)
         rep = await last_report(s, user.id)

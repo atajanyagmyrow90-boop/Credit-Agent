@@ -36,7 +36,7 @@ T = {
             "({monthly}/мес или {yearly}/год).\n\nСвязаться со специалистом можно бесплатно."
         ),
         "limit_msgs": "Вы достигли дневного лимита сообщений ({n}). Лимит обновится завтра.",
-        "limit_reports": "В этом месяце вы уже загрузили {n} отчётов — это лимит. Новый разбор будет доступен в следующем месяце.",
+        "limit_reports": "Лимит разборов на этот месяц исчерпан (до {n} в месяц). Новый разбор будет доступен в следующем месяце.",
         "thinking": "Думаю…",
         "ai_error": "Не получилось получить ответ. Попробуйте ещё раз через минуту.",
         "report_intro": (
@@ -328,6 +328,14 @@ T["ru"].update({
                  "💳 Бизнес-займы, кредитные карты и кредитные линии"],
     "biz_problem": "Бизнес-услуга: {service}",
     "biz_note": "Банки обычно смотрят и на личную кредитную историю владельца — специалист подскажет, что подготовить.",
+})
+T["ru"].update({
+    "limit_upsell_reports": "С подпиской — до {n} разборов в месяц: «💳 Подписка».",
+    "limit_upsell_msgs": "С подпиской — до {n} сообщений в день: «💳 Подписка».",
+})
+T["en"].update({
+    "limit_upsell_reports": "With a subscription you get up to {n} reviews a month: \"💳 Subscription\".",
+    "limit_upsell_msgs": "With a subscription you get up to {n} messages a day: \"💳 Subscription\".",
 })
 T["en"].update({
     "btn_business": "💼 Business services",

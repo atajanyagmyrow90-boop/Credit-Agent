@@ -201,11 +201,23 @@ def extend_subscription(user: User, days: int, plan: str | None = None, paid: bo
     return user.sub_until
 
 
+def is_paid(user: User) -> bool:
+    return user.sub_until is not None and utcnow() < user.sub_until
+
+
+def message_limit(user: User) -> int:
+    return cfg.paid_daily_message_limit if is_paid(user) else cfg.daily_message_limit
+
+
+def report_limit(user: User) -> int:
+    return cfg.paid_monthly_report_limit if is_paid(user) else cfg.monthly_report_limit
+
+
 def take_message_quota(user: User) -> bool:
     today = utcnow().strftime("%Y-%m-%d")
     if user.msgs_day != today:
         user.msgs_day, user.msgs_count = today, 0
-    if user.msgs_count >= cfg.daily_message_limit:
+    if user.msgs_count >= message_limit(user):
         return False
     user.msgs_count += 1
     return True
@@ -215,7 +227,7 @@ def take_report_quota(user: User) -> bool:
     month = utcnow().strftime("%Y-%m")
     if user.reports_month != month:
         user.reports_month, user.reports_count = month, 0
-    if user.reports_count >= cfg.monthly_report_limit:
+    if user.reports_count >= report_limit(user):
         return False
     user.reports_count += 1
     return True

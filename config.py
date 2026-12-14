@@ -65,8 +65,11 @@ class Config:
     port = int(os.environ.get("PORT", "8080"))
 
     trial_days = int(os.environ.get("TRIAL_DAYS", "30"))
+    # Fair-use limits: trial / free users and paying subscribers
     daily_message_limit = int(os.environ.get("DAILY_MESSAGE_LIMIT", "60"))
     monthly_report_limit = int(os.environ.get("MONTHLY_REPORT_LIMIT", "4"))
+    paid_daily_message_limit = int(os.environ.get("PAID_DAILY_MESSAGE_LIMIT", "150"))
+    paid_monthly_report_limit = int(os.environ.get("PAID_MONTHLY_REPORT_LIMIT", "15"))
 
     @classmethod
     def is_admin(cls, uid: int) -> bool:
