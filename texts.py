@@ -318,6 +318,28 @@ T["ru"].update({
     "btn_share_no": "Нет",
     "kind_pdf": "PDF", "kind_photos": "скриншоты",
 })
+T["ru"].update({
+    "btn_business": "💼 Бизнес-услуги",
+    "biz_intro": ("💼 Бизнес-сопровождение {company}. Выберите, что вас интересует, и оставьте заявку — "
+                  "специалист свяжется с вами и расскажет детали."),
+    "biz_opts": ["🏢 Открытие компании в США",
+                 "📋 Подготовка бизнес-кредитной истории к продуктам банков",
+                 "📈 Развитие бизнес-скоринга и бизнес-кредитной истории",
+                 "💳 Бизнес-займы, кредитные карты и кредитные линии"],
+    "biz_problem": "Бизнес-услуга: {service}",
+    "biz_note": "Банки обычно смотрят и на личную кредитную историю владельца — специалист подскажет, что подготовить.",
+})
+T["en"].update({
+    "btn_business": "💼 Business services",
+    "biz_intro": ("💼 {company} business support. Choose what you're interested in and leave a request; "
+                  "a specialist will contact you with the details."),
+    "biz_opts": ["🏢 Forming a company in the US",
+                 "📋 Preparing business credit for bank products",
+                 "📈 Building business credit scores and history",
+                 "💳 Business loans, credit cards and lines of credit"],
+    "biz_problem": "Business service: {service}",
+    "biz_note": "Banks usually also look at the owner's personal credit; the specialist will tell you what to prepare.",
+})
 T["en"].update({
     "share_ask": ("Share your report from {date} ({kind}) with the specialist so they can review it right away? "
                   "Only the specialist who takes your request will see it."),

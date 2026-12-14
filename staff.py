@@ -43,22 +43,27 @@ async def to_admins(bot, text, reply_markup=None, photo=None, document=None, par
     return sent
 
 
-async def post(bot, text, reply_markup=None, photo=None, document=None, copy_to_admins=False, parse_mode="HTML") -> bool:
+async def post(bot, text, reply_markup=None, photo=None, document=None, copy_to_admins=False, parse_mode="HTML",
+               chat_id: int | None = None) -> bool:
     """Post to the specialists' group. Returns True if the group got it.
     Admins get a copy when copy_to_admins, and always when the group failed (so nothing is lost)."""
     ok = False
-    chat = cfg.specialist_chat_id
+    chat = chat_id or cfg.specialist_chat_id
     if chat:
         try:
             await _send(bot, chat, text, reply_markup, photo, document, parse_mode)
             ok = True
         except TelegramMigrateToChat as e:
             # The group became a supergroup and got a new id: use it now, ask admins to update the variable
-            cfg.specialist_chat_id = e.migrate_to_chat_id
-            alerts.notify("group_migrated", f"⚠️ Группа специалистов сменила id (стала супергруппой). Новый id: "
-                                            f"{e.migrate_to_chat_id}. Замените SPECIALIST_CHAT_ID в Railway на это число.")
+            var = "SPECIALIST_CHAT_ID"
+            if chat == cfg.specialist_chat_id:
+                cfg.specialist_chat_id = e.migrate_to_chat_id
+            else:
+                cfg.business_chat_id, var = e.migrate_to_chat_id, "BUSINESS_CHAT_ID"
+            alerts.notify("group_migrated", f"⚠️ Группа сменила id (стала супергруппой). Новый id: "
+                                            f"{e.migrate_to_chat_id}. Замените {var} в Railway на это число.")
             try:
-                await _send(bot, cfg.specialist_chat_id, text, reply_markup, photo, document, parse_mode)
+                await _send(bot, e.migrate_to_chat_id, text, reply_markup, photo, document, parse_mode)
                 ok = True
             except Exception as e2:
                 alerts.notify("group_fail", f"🚨 Не могу написать в группу специалистов: {explain(e2)}")

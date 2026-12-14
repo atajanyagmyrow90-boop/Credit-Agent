@@ -22,7 +22,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("main")
 
 MENU_BUTTONS = set().union(*(all_variants(k) for k in (
-    "btn_ask", "btn_report", "btn_ready", "btn_quick", "btn_score", "btn_plan", "btn_goal", "btn_remind", "btn_specialist", "btn_sub", "btn_lang")))
+    "btn_ask", "btn_report", "btn_ready", "btn_quick", "btn_score", "btn_plan", "btn_goal", "btn_remind", "btn_business", "btn_specialist", "btn_sub", "btn_lang")))
 
 
 class ResetStateOnMenu(BaseMiddleware):

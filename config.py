@@ -28,6 +28,8 @@ class Config:
     specialist_ids = _ids(os.environ.get("SPECIALIST_IDS", ""))
     # Group/chat where leads and payments are posted (add the bot to the group)
     specialist_chat_id = int(os.environ.get("SPECIALIST_CHAT_ID", "0") or 0)
+    # Optional separate group for business-service requests (falls back to SPECIALIST_CHAT_ID)
+    business_chat_id = int(os.environ.get("BUSINESS_CHAT_ID", "0") or 0)
 
     # Stripe
     stripe_secret_key = os.environ.get("STRIPE_SECRET_KEY", "")

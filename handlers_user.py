@@ -53,6 +53,7 @@ def main_kb(lang: str) -> ReplyKeyboardMarkup:
         [b("btn_ready")],
         [b("btn_score"), b("btn_plan")],
         [b("btn_goal"), b("btn_remind")],
+        [b("btn_business")],
         [b("btn_specialist")],
         [b("btn_sub"), b("btn_lang")],
     ])
@@ -66,7 +67,7 @@ def lang_kb() -> InlineKeyboardMarkup:
 
 
 def specialist_btn(lang: str, category: str = "other") -> InlineKeyboardMarkup:
-    label = t(lang, "btn_au") if category == "authorized_user" else t(lang, "btn_contact_spec")
+    label = {"authorized_user": t(lang, "btn_au"), "business": t(lang, "btn_business")}.get(category, t(lang, "btn_contact_spec"))
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text=label, callback_data=f"lead:{category}")]])
 
@@ -769,6 +770,11 @@ async def remind_save(message: Message, state: FSMContext):
 CATEGORY_RU = {
     "authorized_user": "💳 Программа authorized user",
     "negative_items": "⚠️ Негативные записи (collections / charge-off / просрочки)",
+    "business": "💼 Бизнес-услуги",
+    "business_0": "💼 Открытие компании в США",
+    "business_1": "💼 Подготовка бизнес-кредитной истории к продуктам банков",
+    "business_2": "💼 Развитие бизнес-скоринга и бизнес-кредитной истории",
+    "business_3": "💼 Бизнес-займы, карты и кредитные линии",
     "inaccurate_items": "Ошибки/неточности в отчёте",
     "collections": "Коллекции / charge-off",
     "identity_theft": "Кража личности",
@@ -795,12 +801,33 @@ async def lead_start_cb(cb: CallbackQuery, state: FSMContext):
     if category == "authorized_user":
         await state.update_data(problem=t(user.lang, "au_problem"))
         return await ask_phone(cb.message, user.lang, state)
+    if category == "business":
+        return await biz_menu_send(cb.message, user.lang)
+    if category.startswith("business_"):
+        idx = int(category.split("_")[1])
+        await state.update_data(problem=t(user.lang, "biz_problem", service=T[user.lang]["biz_opts"][idx]))
+        await cb.message.answer(t(user.lang, "biz_note"))
+        return await ask_phone(cb.message, user.lang, state)
     if category == "negative_items":
         items = (await state.get_data()).get("tri_items") or "—"
         await state.update_data(problem=t(user.lang, "tri_problem", items=items))
         return await ask_phone(cb.message, user.lang, state)
     await state.set_state(St.lead_problem)
     await cb.message.answer(t(user.lang, "lead_problem"))
+
+
+async def biz_menu_send(message: Message, lang: str):
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=o, callback_data=f"lead:business_{i}")]
+                                               for i, o in enumerate(T[lang]["biz_opts"])])
+    await message.answer(t(lang, "biz_intro"), reply_markup=kb)
+
+
+@router.message(F.text.in_(all_variants("btn_business")))
+async def biz_menu(message: Message, state: FSMContext):
+    user = await load_user(message.from_user)
+    if await deny_if_no_terms(message, user):
+        return
+    await biz_menu_send(message, user.lang)
 
 
 async def ask_phone(message: Message, lang: str, state: FSMContext):
@@ -899,7 +926,9 @@ async def finish_lead(message: Message, user: User, state: FSMContext, bot: Bot,
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="🙋 Беру в работу", callback_data=f"adm_lead_take:{lead.id}"),
         InlineKeyboardButton(text="✅ Закрыть", callback_data=f"adm_lead_close:{lead.id}")]])
-    await staff.post(bot, text[:4000], reply_markup=kb, copy_to_admins=cfg.lead_notify_admins)
+    is_biz = (lead.category or "").startswith("business")
+    await staff.post(bot, text[:4000], reply_markup=kb, copy_to_admins=cfg.lead_notify_admins,
+                     chat_id=cfg.business_chat_id if is_biz and cfg.business_chat_id else None)
 
 
 # ---------- subscription ----------
