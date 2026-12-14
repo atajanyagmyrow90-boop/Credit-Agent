@@ -1,0 +1,66 @@
+"""All settings come from environment variables (Railway → Variables)."""
+import os
+
+
+def _ids(value: str) -> set[int]:
+    return {int(x) for x in value.replace(" ", "").split(",") if x.strip().lstrip("-").isdigit()}
+
+
+def _db_url(raw: str) -> str:
+    # Railway gives postgresql://...  SQLAlchemy async needs postgresql+asyncpg://
+    if raw.startswith("postgres://"):
+        raw = "postgresql://" + raw[len("postgres://"):]
+    if raw.startswith("postgresql://"):
+        raw = "postgresql+asyncpg://" + raw[len("postgresql://"):]
+    return raw
+
+
+class Config:
+    bot_token = os.environ.get("BOT_TOKEN", "")
+    openai_api_key = os.environ.get("OPENAI_API_KEY", "")
+    openai_model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+    openai_report_model = os.environ.get("OPENAI_REPORT_MODEL", os.environ.get("OPENAI_MODEL", "gpt-4o-mini"))
+
+    database_url = _db_url(os.environ.get("DATABASE_URL", "sqlite+aiosqlite:///bot.db"))
+
+    # Telegram ids of admins (full admin panel) and specialists (confirm Zelle, take leads)
+    admin_ids = _ids(os.environ.get("ADMIN_IDS", ""))
+    specialist_ids = _ids(os.environ.get("SPECIALIST_IDS", ""))
+    # Group/chat where leads and payments are posted (add the bot to the group)
+    specialist_chat_id = int(os.environ.get("SPECIALIST_CHAT_ID", "0") or 0)
+
+    # Stripe
+    stripe_secret_key = os.environ.get("STRIPE_SECRET_KEY", "")
+    stripe_webhook_secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+    stripe_price_monthly = os.environ.get("STRIPE_PRICE_MONTHLY", "")
+    stripe_price_yearly = os.environ.get("STRIPE_PRICE_YEARLY", "")
+
+    # Zelle (yearly plan only)
+    zelle_recipient = os.environ.get("ZELLE_RECIPIENT", "")  # email or phone
+    zelle_name = os.environ.get("ZELLE_NAME", "")  # company name shown in Zelle
+    zelle_yearly_amount = os.environ.get("ZELLE_YEARLY_AMOUNT", "119")
+
+    # Display prices
+    price_monthly_label = os.environ.get("PRICE_MONTHLY_LABEL", "$14.99")
+    price_yearly_label = os.environ.get("PRICE_YEARLY_LABEL", "$119")
+
+    smartcredit_link = os.environ.get("SMARTCREDIT_LINK", "https://www.smartcredit.com/")
+    company_name = os.environ.get("COMPANY_NAME", "Credit Assistant")
+
+    public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")  # https://xxx.up.railway.app
+    port = int(os.environ.get("PORT", "8080"))
+
+    trial_days = int(os.environ.get("TRIAL_DAYS", "30"))
+    daily_message_limit = int(os.environ.get("DAILY_MESSAGE_LIMIT", "60"))
+    monthly_report_limit = int(os.environ.get("MONTHLY_REPORT_LIMIT", "4"))
+
+    @classmethod
+    def is_admin(cls, uid: int) -> bool:
+        return uid in cls.admin_ids
+
+    @classmethod
+    def is_staff(cls, uid: int) -> bool:
+        return uid in cls.admin_ids or uid in cls.specialist_ids
+
+
+cfg = Config

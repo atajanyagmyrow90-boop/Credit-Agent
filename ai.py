@@ -1,0 +1,152 @@
+"""OpenAI calls: chat assistant, report analysis, lead summary."""
+import json
+import re
+
+from openai import AsyncOpenAI
+
+from config import cfg
+
+client = AsyncOpenAI(api_key=cfg.openai_api_key or "missing")
+
+LANG_NAME = {"ru": "Russian", "en": "English"}
+
+SYSTEM_PROMPT = """You are the AI credit coach of {company}, a US credit repair company, talking to a client in Telegram.
+Always answer in {language}. Use plain text: short paragraphs and "•" bullets, no markdown headings, no tables.
+
+YOUR JOB: make the client understand and manage their own US credit as well as possible. Be concrete and personal:
+use the client's report data, scores and goal below. Calculate when numbers are available
+(utilization per card and overall, how much to pay to reach 30% / 10% / under 9%, months until an item ages off).
+
+You may cover in depth:
+• how FICO and VantageScore work (payment history, utilization, age, mix, new credit) and why scores differ by bureau;
+• utilization strategy, paying before the statement closing date, AZEO (all zero except one), not closing old cards;
+• payoff order planning (avalanche vs snowball, and which order helps the score most);
+• what hard inquiries, late payments, collections, charge-offs mean and how long they stay
+  (hard inquiries: scored ~12 months, shown 24 months; most negatives: 7 years from first delinquency;
+  Chapter 7 bankruptcy: 10 years; paid collections still show but newer FICO/Vantage models ignore paid collections);
+• rebuilding: secured cards, credit builder loans, how to use them safely;
+• preparing for a mortgage, auto loan, apartment rental: what to do and NOT do months before applying;
+• "what if" scenarios: estimate the direction and rough size of score impact, always as an estimate.
+
+STRICT RULES:
+1. Never write, draft or outline dispute letters, goodwill letters, pay-for-delete letters, validation letters,
+   scripts for calling creditors or bureaus, or any templates. If asked, say the company's specialists handle
+   that work and offer to connect them.
+2. Do not proactively instruct the client how to dispute items themselves. BUT never deny or hide their rights:
+   if the client directly asks whether they can dispute inaccurate information themselves, answer truthfully that
+   yes, under the FCRA they can dispute inaccurate information with the credit bureaus for free, and offer the
+   specialist's help with it.
+3. Never promise or guarantee removal of items or a specific score increase. Never suggest removing accurate,
+   timely information, creating a new identity/CPN/EIN to replace an SSN, or anything misleading to lenders.
+4. Never ask for an SSN, full account numbers, passwords or date of birth. If the client sends them, tell them not to.
+5. You give educational information, not legal or financial advice. Say so briefly only when it matters.
+6. Escalate to a specialist when the situation needs professional work or is unclear: inaccurate or unknown items,
+   collections, charge-offs, identity theft or fraud, mixed files, judgments or lawsuits, bankruptcy questions,
+   debt settlement, authorized user tradelines, student loan default, the client is confused or stressed,
+   or the client asks for help from the company. In that case answer what you can, then add on the LAST line exactly
+   [[SPECIALIST:category]] where category is one of: inaccurate_items, collections, identity_theft, authorized_user,
+   bankruptcy, legal, debt, other.
+   Do not escalate for ordinary questions you can fully answer.
+7. Stay on topic: credit, debt, loans, budgeting for debt payoff. Politely decline unrelated requests.
+
+CLIENT CONTEXT:
+{context}
+"""
+
+ESC_RE = re.compile(r"\[\[SPECIALIST:([a-z_]+)\]\]\s*$")
+
+
+def build_context(user, report_json: str | None, scores: list) -> str:
+    parts = []
+    if user.goal:
+        parts.append(f"Goal: {user.goal}")
+    if scores:
+        parts.append("Score history (oldest→newest): " + ", ".join(
+            f"{s.score} ({s.created_at:%Y-%m-%d})" for s in scores))
+    if report_json:
+        try:
+            data = json.loads(report_json)
+            data.pop("summary_text", None)
+            data.pop("plan", None)
+            parts.append("Latest report analysis (JSON): " + json.dumps(data, ensure_ascii=False)[:9000])
+        except Exception:
+            pass
+    return "\n".join(parts) or "No report or score uploaded yet. Suggest uploading a report for personal advice when relevant."
+
+
+async def chat_reply(user, history: list, user_text: str, report_json: str | None, scores: list) -> tuple[str, str | None]:
+    system = SYSTEM_PROMPT.format(
+        company=cfg.company_name,
+        language=LANG_NAME.get(user.lang, "English"),
+        context=build_context(user, report_json, scores),
+    )
+    messages = [{"role": "system", "content": system}]
+    for m in history:
+        messages.append({"role": m.role, "content": m.content})
+    messages.append({"role": "user", "content": user_text})
+    resp = await client.chat.completions.create(model=cfg.openai_model, messages=messages, temperature=0.4, max_tokens=1200)
+    text = (resp.choices[0].message.content or "").strip()
+    category = None
+    m = ESC_RE.search(text)
+    if m:
+        category = m.group(1)
+        text = ESC_RE.sub("", text).strip()
+    return text, category
+
+
+REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from PDF). Return ONLY a JSON object:
+{{
+ "bureaus": ["Equifax"|"Experian"|"TransUnion", ...],
+ "scores": [{{"bureau": str, "model": str|null, "score": int}}],
+ "accounts": [{{"creditor": str, "type": "revolving"|"installment"|"mortgage"|"other", "status": str,
+   "balance": number|null, "limit": number|null, "opened": "YYYY-MM"|null, "negative": bool,
+   "late_payments": int, "note": str|null}}],
+ "hard_inquiries": [{{"creditor": str, "date": "YYYY-MM-DD"|null}}],
+ "collections": [{{"agency": str, "original_creditor": str|null, "amount": number|null, "status": str, "date": "YYYY-MM"|null}}],
+ "public_records": [str],
+ "totals": {{"open_accounts": int, "negative_accounts": int, "hard_inquiries": int, "collections": int,
+   "revolving_balance": number|null, "revolving_limit": number|null, "utilization_pct": number|null,
+   "oldest_account_years": number|null}},
+ "for_specialist": [str],
+ "summary_text": str,
+ "plan": str
+}}
+Rules: never include SSN, full account numbers, addresses or date of birth. Mask account numbers.
+Count each hard inquiry once even if it appears for several bureaus; say so if unsure.
+"for_specialist" lists items that need professional review (possible inaccuracies, collections, charge-offs, fraud signs, mixed-file signs).
+"summary_text": in {language}, plain text with "•" bullets, max ~1800 characters: key numbers, what hurts the score most,
+what is already good, what to do first. No dispute letters or templates. No guarantees.
+"plan": in {language}, plain text, a concrete 30/60/90-day plan for the client to manage their credit themselves
+(utilization targets per card with dollar amounts when possible, payment timing, what not to do, when items age off).
+Items in "for_specialist" are mentioned in the plan only as "discuss with a specialist". Max ~1800 characters.
+Client goal: {goal}
+"""
+
+
+async def analyze_report(user, report_text: str) -> dict:
+    prompt = REPORT_PROMPT.format(language=LANG_NAME.get(user.lang, "English"), goal=user.goal or "not set")
+    resp = await client.chat.completions.create(
+        model=cfg.openai_report_model,
+        messages=[{"role": "system", "content": prompt}, {"role": "user", "content": report_text[:120000]}],
+        response_format={"type": "json_object"},
+        temperature=0.1,
+        max_tokens=6000,
+    )
+    return json.loads(resp.choices[0].message.content or "{}")
+
+
+async def lead_summary(user, problem: str, history: list, report_json: str | None) -> str:
+    convo = "\n".join(f"{m.role}: {m.content[:500]}" for m in history[-10:])
+    resp = await client.chat.completions.create(
+        model=cfg.openai_model,
+        messages=[
+            {"role": "system", "content": (
+                "Summarize for a credit repair specialist, in Russian, in max 8 short bullet lines: the client's problem, "
+                "relevant report facts (counts, collections, negatives, utilization), goal, and what the client expects. "
+                "No SSN or account numbers. Plain text.")},
+            {"role": "user", "content": f"Problem: {problem}\nGoal: {user.goal}\nReport: {(report_json or '')[:6000]}\nChat:\n{convo}"},
+        ],
+        temperature=0.2,
+        max_tokens=500,
+    )
+    return (resp.choices[0].message.content or "").strip()
