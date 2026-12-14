@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select, update
 import ai
 import alerts
 import referrals
+import staff
 import insights
 from config import cfg
 from db import (ChatMessage, DeletedUser, Lead, id_hash, Payment, Reminder, Report, ScoreEntry, Session, User, get_or_create_user,
@@ -204,14 +205,10 @@ async def terms_accept(cb: CallbackQuery, state: FSMContext):
         pass
     await cb.answer("✅")
     if not already:
-        if cfg.specialist_chat_id and cfg.notify_new_users:
-            try:
-                await cb.bot.send_message(
-                    cfg.specialist_chat_id,
-                    f"👋 Новый клиент: {html.escape(u.full_name or '')} (@{html.escape(u.username or '—')}, "
-                    f"id <code>{u.id}</code>), язык {u.lang}. Триал до {u.trial_ends_at:%Y-%m-%d}.")
-            except Exception:
-                log.exception("new user notice failed")
+        if cfg.notify_new_users:
+            await staff.post(cb.bot,
+                             f"👋 Новый клиент: {html.escape(u.full_name or '')} (@{html.escape(u.username or '—')}, "
+                             f"id <code>{u.id}</code>), язык {u.lang}. Триал до {u.trial_ends_at:%Y-%m-%d}.")
         await qa_begin(cb.message, u.lang, state)
 
 
@@ -848,7 +845,7 @@ async def lead_time(message: Message, state: FSMContext, bot: Bot):
             u.phone = data["phone"]
         await s.commit()
     await message.answer(t(user.lang, "lead_done", id=lead.id), reply_markup=main_kb(user.lang))
-    if cfg.specialist_chat_id:
+    if True:
         status = "оплачен" if user.sub_until and user.sub_until > utcnow() else ("триал" if in_trial(user) else "без подписки")
         text = (
             f"🆕 <b>Лид #{lead.id}</b> — {CATEGORY_RU.get(lead.category or 'other', html.escape(lead.category or 'other'))}\n"
@@ -861,10 +858,7 @@ async def lead_time(message: Message, state: FSMContext, bot: Bot):
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="🙋 Беру в работу", callback_data=f"adm_lead_take:{lead.id}"),
             InlineKeyboardButton(text="✅ Закрыть", callback_data=f"adm_lead_close:{lead.id}")]])
-        try:
-            await bot.send_message(cfg.specialist_chat_id, text[:4000], reply_markup=kb)
-        except Exception:
-            log.exception("could not post lead")
+        await staff.post(bot, text[:4000], reply_markup=kb, copy_to_admins=cfg.lead_notify_admins)
 
 
 # ---------- subscription ----------
@@ -950,13 +944,8 @@ async def delete_confirm(cb: CallbackQuery, state: FSMContext, bot: Bot):
         await s.commit()
     await state.clear()
     await cb.message.answer(t(lang, "del_done"), reply_markup=ReplyKeyboardRemove())
-    if cfg.specialist_chat_id:
-        try:
-            await bot.send_message(cfg.specialist_chat_id,
-                                   f"🗑 Клиент id <code>{uid}</code> удалил свои данные в боте. "
-                                   f"Если его данные есть у вас вне бота (CRM, таблицы), удалите их тоже.")
-        except Exception:
-            pass
+    await staff.post(bot, f"🗑 Клиент id <code>{uid}</code> удалил свои данные в боте. "
+                          f"Если его данные есть у вас вне бота (CRM, таблицы), удалите их тоже.")
 
 
 @router.message(F.text.in_(all_variants("btn_sub")))
@@ -1023,7 +1012,7 @@ async def zelle_ref(message: Message, state: FSMContext, bot: Bot):
         s.add(p)
         await s.commit()
     await message.answer(t(user.lang, "zelle_pending"), reply_markup=main_kb(user.lang))
-    if cfg.specialist_chat_id:
+    if True:
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="✅ Деньги получены", callback_data=f"adm_zelle_ok:{p.id}"),
             InlineKeyboardButton(text="❌ Не найдено", callback_data=f"adm_zelle_no:{p.id}")]])
@@ -1031,15 +1020,9 @@ async def zelle_ref(message: Message, state: FSMContext, bot: Bot):
                 f"(@{html.escape(user.username or '—')}, id <code>{user.id}</code>)\n"
                 f"Сумма: ${cfg.zelle_yearly_amount} (годовая)\nКод в комментарии: <code>TG{user.id}</code>\n"
                 f"От клиента: {html.escape(ref)}\n\nПроверьте поступление и нажмите кнопку — подписка продлится автоматически.")
-        try:
-            if message.photo:
-                await bot.send_photo(cfg.specialist_chat_id, message.photo[-1].file_id, caption=text[:1000], reply_markup=kb)
-            elif message.document:
-                await bot.send_document(cfg.specialist_chat_id, message.document.file_id, caption=text[:1000], reply_markup=kb)
-            else:
-                await bot.send_message(cfg.specialist_chat_id, text, reply_markup=kb)
-        except Exception:
-            log.exception("could not post zelle payment")
+        await staff.post(bot, text, reply_markup=kb,
+                         photo=message.photo[-1].file_id if message.photo else None,
+                         document=message.document.file_id if message.document else None)
 
 
 @router.message(St.zelle_ref, F.photo)

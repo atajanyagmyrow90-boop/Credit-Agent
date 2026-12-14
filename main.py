@@ -9,6 +9,7 @@ from aiogram.types import BotCommand, Message
 from aiohttp import web
 
 import alerts
+import staff
 import handlers_admin
 import handlers_user
 from config import cfg
@@ -65,6 +66,12 @@ async def main() -> None:
     log.info("Web server on port %s", cfg.port)
 
     asyncio.create_task(run_scheduler(bot))
+    try:
+        report = await staff.self_check(bot)
+        log.info("Startup check:\n%s", report)
+        await staff.to_admins(bot, "🔄 Бот запущен. Проверка уведомлений:\n" + report, parse_mode=None)
+    except Exception:
+        log.exception("startup check failed")
     await bot.delete_webhook(drop_pending_updates=False)
     await dp.start_polling(bot)
 

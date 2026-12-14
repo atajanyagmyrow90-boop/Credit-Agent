@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select
 from config import cfg
 from db import Lead, Payment, Session, User, extend_subscription, utcnow
 import referrals
+import staff
 from texts import t
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,19 @@ async def admin_start(message: Message, state: FSMContext):
         return
     await state.clear()
     await message.answer("Админ-панель", reply_markup=admin_menu())
+
+
+@router.message(Command("check_group"))
+async def check_group(message: Message, bot: Bot):
+    """Diagnostics for notifications: settings, rights, and a real test message to the group."""
+    uid = message.from_user.id
+    lines = [f"Ваш id: <code>{uid}</code> — {'✅ есть в ADMIN_IDS' if cfg.is_admin(uid) else '❌ нет в ADMIN_IDS'}",
+             f"SPECIALIST_CHAT_ID: <code>{cfg.specialist_chat_id or 'не задан'}</code>",
+             html.escape(await staff.self_check(bot))]
+    if cfg.specialist_chat_id:
+        ok = await staff.post(bot, "🧪 Проверка: бот может писать в эту группу. Это сообщение можно удалить.")
+        lines.append("✅ Тестовое сообщение отправлено в группу." if ok else "❌ Тестовое сообщение в группу не прошло — подробности выше/в личке.")
+    await message.answer("\n".join(lines))
 
 
 @router.message(Command("myid"))

@@ -56,6 +56,7 @@ class Config:
     # Referral: reward for the referrer when an invited friend pays for the first time
     referral_credit_cents = int(os.environ.get("REFERRAL_CREDIT_CENTS", "1499"))
     referral_days = int(os.environ.get("REFERRAL_DAYS", "30"))
+    lead_notify_admins = os.environ.get("LEAD_NOTIFY_ADMINS", "1") not in ("0", "false", "no")
     notify_new_users = os.environ.get("NOTIFY_NEW_USERS", "1") not in ("0", "false", "no")
 
     public_url = os.environ.get("PUBLIC_URL", "").rstrip("/")  # https://xxx.up.railway.app

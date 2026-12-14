@@ -36,7 +36,7 @@ async def _send(text: str) -> None:
         return
     for uid in cfg.admin_ids:
         try:
-            await BOT.send_message(uid, "🚨 " + text, parse_mode=None)
+            await BOT.send_message(uid, text, parse_mode=None)
         except Exception:
             pass
 
@@ -50,6 +50,7 @@ def report(exc: Exception, where: str = "") -> None:
             return
         _last[kind] = now
         suffix = f"\n(где: {where})" if where else ""
+        text = "🚨 " + text
         asyncio.get_running_loop().create_task(_send(text + suffix + "\nКлиенты сейчас видят «не получилось получить ответ»."
                                                      if kind.startswith("openai") else text + suffix))
     except Exception:

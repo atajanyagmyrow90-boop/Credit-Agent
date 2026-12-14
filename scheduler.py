@@ -10,6 +10,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import alerts
 import insights
+import staff
 from db import Lead, Reminder, Session, User, has_access, last_report, score_history, utcnow
 from config import cfg
 from texts import t
@@ -105,7 +106,7 @@ def in_work_hours(now_utc) -> bool:
 
 async def lead_followups(bot, now) -> int:
     """Remind the group about untaken leads; escalate to admins later. Only during working hours."""
-    if not cfg.specialist_chat_id or not in_work_hours(now):
+    if not in_work_hours(now):
         return 0
     sla = timedelta(minutes=cfg.lead_sla_minutes)
     sent = 0
@@ -118,13 +119,9 @@ async def lead_followups(bot, now) -> int:
                 lead.sla_level = 1
                 kb = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="🙋 Беру в работу", callback_data=f"adm_lead_take:{lead.id}")]])
-                try:
-                    await bot.send_message(cfg.specialist_chat_id,
-                                           f"⏰ Лид #{lead.id} ждёт уже {mins} мин. Тел.: {lead.phone or '—'}, "
-                                           f"удобное время: {lead.best_time or '—'}", reply_markup=kb, parse_mode=None)
-                    sent += 1
-                except Exception:
-                    pass
+                await staff.post(bot, f"⏰ Лид #{lead.id} ждёт уже {mins} мин. Тел.: {lead.phone or '—'}, "
+                                      f"удобное время: {lead.best_time or '—'}", reply_markup=kb, parse_mode=None)
+                sent += 1
             elif lead.sla_level == 1 and age >= sla * 4:
                 lead.sla_level = 2
                 for uid in cfg.admin_ids:

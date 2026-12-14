@@ -11,6 +11,7 @@ from config import cfg
 from db import Payment, Session, User, utcnow
 import alerts
 import referrals
+import staff
 from texts import t
 
 log = logging.getLogger(__name__)
@@ -114,15 +115,8 @@ async def handle_stripe_event(event, bot) -> None:
             pass
         if first_payment:
             await referrals.reward_referrer(bot, user.id)
-        if cfg.specialist_chat_id:
-            try:
-                await bot.send_message(
-                    cfg.specialist_chat_id,
-                    f"💳 Stripe: оплата {amount} ({plan}) от {user.full_name} (@{user.username or '—'}, id {user.id}). "
-                    f"Подписка продлена автоматически до {user.sub_until:%Y-%m-%d}.",
-                )
-            except Exception:
-                pass
+        await staff.post(bot, f"💳 Stripe: оплата {amount} ({plan}) от {user.full_name} (@{user.username or '—'}, id {user.id}). "
+                              f"Подписка продлена автоматически до {user.sub_until:%Y-%m-%d}.", parse_mode=None)
     elif etype == "customer.subscription.deleted":
         async with Session() as s:
             user = (await s.execute(select(User).where(User.stripe_customer_id == obj.get("customer")))).scalar_one_or_none()
