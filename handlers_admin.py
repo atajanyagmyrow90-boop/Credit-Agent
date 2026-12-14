@@ -10,11 +10,12 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 
 from config import cfg
 from db import Lead, Payment, Report, Session, User, extend_subscription, utcnow
 import referrals
+import sources
 import staff
 from texts import t
 
@@ -33,7 +34,7 @@ def B(text, data):
 
 def admin_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [B("📊 Статистика", "adm:stats")],
+        [B("📊 Статистика", "adm:stats"), B("📍 Источники", "adm:sources")],
         [B("🔎 Найти клиента", "adm:find")],
         [B("📥 Новые лиды", "adm:leads"), B("🏦 Ожидают Zelle", "adm:zelle")],
         [B("📢 Рассылка", "adm:broadcast")],
@@ -96,6 +97,38 @@ async def stats(cb: CallbackQuery):
     await cb.answer()
 
 
+@router.callback_query(F.data == "adm:sources")
+@router.message(Command("sources"))
+async def sources_stats(event, bot: Bot):
+    """Funnel by source: users -> accepted terms -> leads -> paid."""
+    uid = event.from_user.id
+    message = event.message if isinstance(event, CallbackQuery) else event
+    if not cfg.is_staff(uid):
+        return
+    async with Session() as s:
+        rows = (await s.execute(
+            select(func.coalesce(User.source, "direct"), func.count(User.id),
+                   func.count(User.accepted_terms_at), func.sum(case((User.ever_paid.is_(True), 1), else_=0)))
+            .group_by(func.coalesce(User.source, "direct")))).all()
+        lead_rows = (await s.execute(
+            select(func.coalesce(User.source, "direct"), func.count(func.distinct(Lead.user_id)))
+            .join(User, User.id == Lead.user_id).group_by(func.coalesce(User.source, "direct")))).all()
+    leads = {k: v for k, v in lead_rows}
+    me = await bot.get_me()
+    lines = ["📍 <b>Источники клиентов</b>", "пришли → приняли условия → оставили заявку → оплатили", ""]
+    for tag, users, accepted, paid in sorted(rows, key=lambda r: -r[1]):
+        lines.append(f"<b>{html.escape(sources.label(tag))}</b>: {users} → {accepted} → {leads.get(tag, 0)} → {paid or 0}")
+    if not rows:
+        lines.append("Пока нет пользователей.")
+    lines += ["", "<b>Ссылки с метками:</b>",
+              f"Instagram: <code>https://t.me/{me.username}?start=ig</code>",
+              f"Telegram-канал: <code>https://t.me/{me.username}?start=tg</code>",
+              "Любая своя метка (латиница/цифры): <code>?start=tiktok</code>, <code>?start=ig_reels</code> и т.п. — появится в списке сама."]
+    await message.answer("\n".join(lines), disable_web_page_preview=True)
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+
+
 # ---------- find client ----------
 
 @router.callback_query(F.data == "adm:find")
@@ -137,7 +170,7 @@ async def user_card(uid: int) -> tuple[str, InlineKeyboardMarkup]:
     pay_lines = "\n".join(f"  {p.created_at:%Y-%m-%d} {p.method} {p.amount} {p.status}" for p in pays) or "  —"
     text = (f"👤 <b>{html.escape(u.full_name or '')}</b> @{html.escape(u.username or '—')}\n"
             f"id <code>{u.id}</code> | язык {u.lang} | тел. {html.escape(u.phone or '—')}\n"
-            f"С нами с {u.created_at:%Y-%m-%d}\nДоступ: {access}\n"
+            f"С нами с {u.created_at:%Y-%m-%d} · источник: {html.escape(sources.label(u.source))}\nДоступ: {access}\n"
             f"Stripe подписка: {'да' if u.stripe_subscription_id else 'нет'}\n"
             f"Цель: {html.escape(u.goal or '—')}\nЛидов: {leads}\n"
             f"{'⛔ Заблокирован' if u.blocked else ''}\nПлатежи:\n{pay_lines}")

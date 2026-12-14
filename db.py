@@ -44,6 +44,7 @@ class User(Base):
     last_digest_at: Mapped[datetime | None] = mapped_column(DateTime)
     accepted_terms_at: Mapped[datetime | None] = mapped_column(DateTime)
     referred_by: Mapped[int | None] = mapped_column(BigInteger)
+    source: Mapped[str | None] = mapped_column(String(32), index=True)
     ref_rewarded: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
@@ -134,6 +135,7 @@ MIGRATIONS = [
     ("users", "accepted_terms_at", "TIMESTAMP"),
     ("users", "referred_by", "BIGINT"),
     ("users", "ref_rewarded", "BOOLEAN DEFAULT FALSE"),
+    ("users", "source", "VARCHAR(32)"),
     ("leads", "taken_at", "TIMESTAMP"),
     ("leads", "sla_level", "INTEGER DEFAULT 0"),
     ("leads", "report_id", "INTEGER"),

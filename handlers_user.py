@@ -18,6 +18,7 @@ from sqlalchemy import delete, func, select, update
 import ai
 import alerts
 import referrals
+import sources
 import staff
 import insights
 from config import cfg
@@ -142,11 +143,13 @@ async def start(message: Message, state: FSMContext):
     payload = (message.text or "").split(maxsplit=1)[1] if len((message.text or "").split()) > 1 else ""
     async with Session() as s:
         user, created = await get_or_create_user(s, message.from_user)
-        if created and payload.startswith("ref_") and payload[4:].isdigit():
-            ref_id = int(payload[4:])
-            if ref_id != user.id and await s.get(User, ref_id):
-                user.referred_by = ref_id
-                await s.commit()
+        if created:
+            user.source = sources.from_payload(payload)
+            if payload.startswith("ref_") and payload[4:].isdigit():
+                ref_id = int(payload[4:])
+                if ref_id != user.id and await s.get(User, ref_id):
+                    user.referred_by = ref_id
+            await s.commit()
     if created:
         await message.answer(t(user.lang, "choose_lang"), reply_markup=lang_kb())
         return
@@ -211,7 +214,8 @@ async def terms_accept(cb: CallbackQuery, state: FSMContext):
         if cfg.notify_new_users:
             await staff.post(cb.bot,
                              f"👋 Новый клиент: {html.escape(u.full_name or '')} (@{html.escape(u.username or '—')}, "
-                             f"id <code>{u.id}</code>), язык {u.lang}. Триал до {u.trial_ends_at:%Y-%m-%d}.")
+                             f"id <code>{u.id}</code>), язык {u.lang}, источник: {html.escape(sources.label(u.source))}. "
+                             f"Триал до {u.trial_ends_at:%Y-%m-%d}.")
         await qa_begin(cb.message, u.lang, state)
 
 
@@ -920,7 +924,7 @@ async def finish_lead(message: Message, user: User, state: FSMContext, bot: Bot,
         f"Клиент: {html.escape(user.full_name or '')} (@{html.escape(user.username or '—')}, id <code>{user.id}</code>)\n"
         f"Язык: {user.lang} | Доступ: {status}\n"
         f"Телефон: {html.escape(lead.phone or '—')}\nУдобное время: {html.escape(lead.best_time or '—')}\n"
-        f"Цель: {html.escape(user.goal or '—')}\n{report_line}\n\n"
+        f"Цель: {html.escape(user.goal or '—')}\nИсточник: {html.escape(sources.label(user.source))}\n{report_line}\n\n"
         f"<b>Проблема:</b> {html.escape(lead.problem)}\n\n<b>Сводка ИИ:</b>\n{html.escape(summary or '—')}"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[[
