@@ -424,7 +424,7 @@ async def report_how(cb: CallbackQuery):
 def pdf_to_text(data: bytes) -> str:
     reader = PdfReader(io.BytesIO(data))
     parts = []
-    for page in reader.pages[:60]:
+    for page in reader.pages[:200]:
         parts.append(page.extract_text() or "")
     text = "\n".join(parts)
     # strip anything that looks like a full SSN before it leaves the server
@@ -450,6 +450,10 @@ def format_report(lang: str, data: dict) -> str:
     for label, v in zip(labels, vals):
         if v is not None:
             lines.append(f"{label}: {v}")
+    if data.get("scan_added"):
+        head = ("⚠️ Важно: в отчёте есть негативные отметки, которые нужно разобрать со специалистом:" if lang == "ru"
+                else "⚠️ Important: the report has negative marks that should be reviewed with a specialist:")
+        lines += ["", head] + [f"• {x}" for x in data["scan_added"][:8]]
     lines += ["", data.get("summary_text", "")]
     return "\n".join(lines)
 
@@ -482,6 +486,7 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
             await wait.edit_text(t(user.lang, "report_bad"))
             return
         data = await ai.analyze_report(user, text)
+        data = insights.merge_scan(data, insights.scan_text(text), user.lang)
     except Exception:
         log.exception("report analysis failed")
         await wait.edit_text(t(user.lang, "ai_error"))

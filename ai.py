@@ -129,9 +129,12 @@ REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from 
 {{
  "bureaus": ["Equifax"|"Experian"|"TransUnion", ...],
  "scores": [{{"bureau": str, "model": str|null, "score": int}}],
+ "negative_items": [{{"creditor": str, "issue": str, "bureaus": [str], "date": "YYYY-MM"|null}}],
  "accounts": [{{"creditor": str, "type": "revolving"|"installment"|"mortgage"|"other", "status": str,
+   "payment_status": str|null, "remarks": str|null, "history_codes": str|null,
    "balance": number|null, "limit": number|null, "opened": "YYYY-MM"|null, "negative": bool,
-   "late_payments": int, "note": str|null}}],
+   "charge_off": bool, "collection": bool, "late_payments": int, "worst_late_days": int|null,
+   "negative_bureaus": [str], "note": str|null}}],
  "hard_inquiries": [{{"creditor": str, "date": "YYYY-MM-DD"|null, "bureau": "Equifax"|"Experian"|"TransUnion"|null}}],
  "collections": [{{"agency": str, "original_creditor": str|null, "amount": number|null, "status": str, "date": "YYYY-MM"|null}}],
  "public_records": [str],
@@ -144,6 +147,22 @@ REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from 
  "plan": str
 }}
 Rules: never include SSN, full account numbers, addresses or date of birth. Mask account numbers.
+NEGATIVE ITEMS — FIND EVERY ONE, THIS IS THE MOST IMPORTANT PART. Read every field of every account, for every bureau column:
+- An account is NEGATIVE if ANY bureau shows ANY of these, even when "Account Rating" says "Paid", the balance is $0,
+  the account is "Closed" or "Account not disputed": Payment Status like "Collection/Chargeoff", "Charge-off", "Late 30/60/90/120 Days",
+  "Repossession", "Foreclosure", "Settled"; creditor remarks like "Payment after charge off/collection", "Charged off",
+  "Unpaid balance reported as a loss by credit grantor", "Placed for collection", "Settled for less than full balance";
+  or ANY late or derogatory code in the payment history grid.
+- Payment history grid codes: a check mark / OK / C / 0 = on time; 30, 60, 90, 120, 150, 180 = days late; CO = charge-off;
+  COL or CL = collection; RF = repossession; FC = foreclosure; ND/blank = no data. Count every month with 30+ in late_payments,
+  put the worst in worst_late_days, and copy the codes briefly into history_codes (e.g. "on time x9, 30, 60, CO x9").
+- charge_off = true if any bureau shows charge-off (CO, Chargeoff, reported as a loss); collection = true if collection is reported.
+- "Paid" or "$0" after a charge-off or collection is STILL negative: it stays on the report up to 7 years from the first delinquency.
+- negative_bureaus = the bureaus that show the negative information.
+- Add every negative account (and every collection agency account) to "negative_items" with a short issue
+  (e.g. "Collection/Chargeoff, late 30 and 60 days, unpaid balance reported as a loss") and to "for_specialist".
+- totals.negative_accounts = number of accounts with negative information. Never say there are no negatives in summary_text
+  if any account above qualifies.
 HARD INQUIRIES ARE COUNTED PER BUREAU. List every hard inquiry entry separately for each bureau where it appears:
 the same creditor reported by Equifax, Experian and TransUnion is 3 entries, each with its "bureau". Never deduplicate
 across bureaus. In 3-bureau reports inquiries are often in one table with a column per bureau: create one entry per

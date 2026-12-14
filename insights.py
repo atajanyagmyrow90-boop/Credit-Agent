@@ -258,6 +258,121 @@ def report_dict(report_row) -> dict | None:
 SERIOUS_STATUS = re.compile(r"charge|collect|repossess|foreclos|derog|bankrupt|settled|judg|default|write.?off", re.I)
 
 
+CHARGE_RE = re.compile(r"charge\s*-?\s*off|chargeoff|charged\s*-?\s*off|write.?off|reported as a loss", re.I)
+COLLECTION_RE = re.compile(r"collection", re.I)
+LATE_RE = re.compile(r"late\s*(30|60|90|120|150|180)|\b(30|60|90|120|150|180)\s*days|past\s*due", re.I)
+
+
+def account_flag(a: dict) -> str | None:
+    """'charge_off' | 'collection' | 'late' | 'other' | None for one account, from every field the AI returned."""
+    text = " ".join(str(a.get(k) or "") for k in ("status", "payment_status", "remarks", "note"))
+    history = str(a.get("history_codes") or "")
+    if a.get("charge_off") or CHARGE_RE.search(text) or re.search(r"\bCO\b", history):
+        return "charge_off"
+    if a.get("collection") or COLLECTION_RE.search(text) or re.search(r"\bCOL\b|\bCL\b", history):
+        return "collection"
+    if (a.get("late_payments") or 0) > 0 or (a.get("worst_late_days") or 0) >= 30 or LATE_RE.search(text) \
+            or re.search(r"\b(30|60|90|120|150|180)\b", history):
+        return "late"
+    if a.get("negative") or SERIOUS_STATUS.search(text):
+        return "other"
+    return None
+
+
+# Field labels whose values describe the account's condition in 3-bureau reports (SmartCredit, IdentityIQ, etc.)
+FIELD_RE = re.compile(r"^\s*(payment status|account status|account rating|creditor remarks|remarks|comments?|status)\b", re.I)
+SCAN_PATTERNS = [
+    ("Collection/Charge-off", re.compile(r"collection\s*/\s*charge\s*-?\s*off|charge\s*-?\s*off|chargeoff|charged\s*-?\s*off|"
+                                         r"reported as a loss|profit and loss|write.?off", re.I)),
+    ("Collection", re.compile(r"placed for collection|collection account|in collection|collection agency", re.I)),
+    ("Late payment", re.compile(r"late\s*(30|60|90|120|150|180)\s*days|(30|60|90|120|150|180)\s*days\s*(past due|late)", re.I)),
+    ("Repossession", re.compile(r"repossess", re.I)),
+    ("Foreclosure", re.compile(r"foreclos", re.I)),
+    ("Settled for less", re.compile(r"settled for less|settlement accepted", re.I)),
+]
+HEADER_RE = re.compile(r"^[A-Z0-9][A-Z0-9&.,'/ \-]{2,45}$")
+NOT_HEADER = re.compile(r"^(TRANSUNION|EXPERIAN|EQUIFAX|ACCOUNT|PAYMENT|DATE|BALANCE|HIGH|CREDIT|LAST|PAST|TERM|CLOSED|OPEN|"
+                        r"DISPUTE|CREDITOR|REVOLVING|INSTALLMENT|MORTGAGE|INDIVIDUAL|JOINT|PAID|CURRENT|N/A|NONE)", re.I)
+
+
+def scan_text(text: str) -> list[dict]:
+    """Safety net that does not depend on the AI: finds negative statuses in the account fields of the raw report text.
+    Only looks at lines with a status/remarks label (and the 2 lines after it), so legends and explanations don't count."""
+    lines = text.splitlines()
+    found, seen = [], set()
+    creditor = None
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if HEADER_RE.match(stripped) and not NOT_HEADER.match(stripped) and sum(c.isalpha() for c in stripped) >= 3:
+            creditor = stripped
+        if not FIELD_RE.match(stripped):
+            continue
+        # the field's own line plus its wrapped continuation lines (stop at the next field or account header)
+        parts = [stripped]
+        for nxt in lines[i + 1:i + 3]:
+            n = nxt.strip()
+            if not n or FIELD_RE.match(n) or (HEADER_RE.match(n) and not NOT_HEADER.match(n)) or re.match(r"^[A-Z][a-z]+( [A-Z][a-z]+)* ", n) and ":" in n:
+                break
+            if re.match(r"^(account|high|balance|date|credit|last|past|term|payment|creditor|dispute|closed)\b", n, re.I):
+                break
+            parts.append(n)
+        window = " ".join(parts)
+        for issue, rx in SCAN_PATTERNS:
+            if rx.search(window):
+                key = (creditor or "?", issue)
+                if key not in seen:
+                    seen.add(key)
+                    found.append({"creditor": creditor or "", "issue": issue})
+                break
+    return found
+
+
+def _norm(name: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", (name or "").lower()) if len(w) > 2 and w not in {"bank", "the", "card", "usa", "inc"}}
+
+
+def merge_scan(report: dict, flags: list[dict], lang: str) -> dict:
+    """Adds negatives the AI missed (found by scan_text) so the client is routed to a specialist."""
+    if not flags:
+        return report
+    ru = lang == "ru"
+    accounts = report.get("accounts") or []
+    flagged_by_ai = [a for a in accounts if account_flag(a)]
+    added = []
+    for f in flags:
+        words = _norm(f["creditor"])
+        match = next((a for a in accounts if words and words & _norm(a.get("creditor"))), None)
+        if match is not None and account_flag(match):
+            continue  # the AI already saw it
+        name = f["creditor"] or ("счёт" if ru else "account")
+        line = f"{name}: {f['issue']}" + (" (найдено в тексте отчёта)" if ru else " (found in the report text)")
+        if match is not None:
+            # the account is in the analysis but the AI read it as clean: mark it, it is counted from now on
+            match["negative"] = True
+            if f["issue"].startswith("Collection/Charge"):
+                match["charge_off"] = True
+            elif f["issue"].startswith("Collection"):
+                match["collection"] = True
+            elif f["issue"].startswith("Late"):
+                match["late_payments"] = max(match.get("late_payments") or 0, 1)
+        else:
+            report["for_specialist"] = list(report.get("for_specialist") or []) + [line]
+        added.append(line)
+    if added:
+        tot = report.setdefault("totals", {})
+        tot["negative_accounts"] = max(tot.get("negative_accounts") or 0, len(flagged_by_ai) + len(added))
+        report["scan_added"] = added
+        # drop the AI's own "no negatives" claims, which are now wrong
+        for key in ("summary_text", "plan"):
+            if report.get(key):
+                report[key] = "\n".join(l for l in str(report[key]).splitlines() if not NO_NEG_RE.search(l))
+    return report
+
+
+NO_NEG_RE = re.compile(r"(нет|не найден|не обнаружен|отсутству)\w*[^.\n]{0,40}негатив|негатив\w*[^.\n]{0,40}(нет|не найден|не обнаружен|отсутству)|"
+                       r"no (negative|derogatory)|without (any )?negative|clean (credit )?(history|report)|чист\w+ (кредитн\w+ )?истори", re.I)
+
+
 def triage(lang: str, report: dict | None = None, qa_totals: dict | None = None, today: date | None = None) -> dict:
     """Decides the next step deterministically from the analysis (not from free AI text).
 
@@ -275,11 +390,10 @@ def triage(lang: str, report: dict | None = None, qa_totals: dict | None = None,
         accounts = report.get("accounts") or []
         colls = report.get("collections") or []
         n_coll = max(len(colls), tot.get("collections") or 0)
-        charge = sum(1 for a in accounts if re.search(r"charge|write.?off", str(a.get("status") or ""), re.I))
-        late = sum(1 for a in accounts if (a.get("late_payments") or 0) > 0)
-        other_neg = sum(1 for a in accounts if (a.get("negative") or SERIOUS_STATUS.search(str(a.get("status") or "")))
-                        and not re.search(r"charge|write.?off", str(a.get("status") or ""), re.I)
-                        and not (a.get("late_payments") or 0) > 0)
+        kinds = [account_flag(a) for a in accounts]
+        charge = kinds.count("charge_off")
+        late = kinds.count("late")
+        other_neg = kinds.count("collection") + kinds.count("other")
         public = report.get("public_records") or []
         if n_coll:
             items.append(f"Коллекции (collections): {n_coll}" if ru else f"Collections: {n_coll}")
