@@ -484,3 +484,71 @@ def triage(lang: str, report: dict | None = None, qa_totals: dict | None = None,
         return {"level": "improve", "items": [], "reasons": reasons}
 
     return {"level": "unknown", "items": [], "reasons": []}
+
+
+def _key(name: str) -> str:
+    n = re.sub(r"[^A-Z0-9]", "", (name or "").upper())
+    for a, b in (("BANKOFAMERICA", "BKOFAMER"), ("CAPITALONE", "CAPONE"), ("AMERICANEXPRESS", "AMEX"),
+                 ("WELLSFARGO", "WFBNA"), ("JPMORGANCHASE", "JPMCB"), ("CHASE", "JPMCB"), ("DISCOVER", "DISCOVERC")):
+        n = n.replace(a, b)
+    return n[:7]
+
+
+def merge_parsed(report: dict, parsed: dict, lang: str) -> dict:
+    """Code-parsed facts (parser3b) win over the AI's reading for open/closed and negatives."""
+    import parser3b
+    if not parsed or not parsed.get("ok"):
+        return report
+    ru = lang == "ru"
+    facts = parsed["accounts"]
+    if parsed.get("scores"):
+        report["scores"] = [{"bureau": b, "model": None, "score": s} for b, s in parsed["scores"].items()]
+    accounts = report.setdefault("accounts", [])
+    used, mapping = set(), {}
+    for a in accounts:  # 1) by fact number
+        n = a.get("fact_no")
+        if isinstance(n, int) and 1 <= n <= len(facts) and n - 1 not in used:
+            mapping[id(a)] = n - 1
+            used.add(n - 1)
+    for a in accounts:  # 2) by name, in order
+        if id(a) in mapping:
+            continue
+        k = next((i for i, f in enumerate(facts) if i not in used and _key(f["creditor"]) == _key(a.get("creditor"))), None)
+        if k is not None:
+            mapping[id(a)] = k
+            used.add(k)
+    for a in accounts:
+        if id(a) not in mapping:
+            continue
+        f = facts[mapping[id(a)]]
+        if f["closed"]:
+            a["is_open"] = False
+            if not CLOSED_RE.search(str(a.get("status") or "")):
+                a["status"] = "Closed"
+        if f["negative"]:
+            a["negative"] = True
+            a["charge_off"] = a.get("charge_off") or f["charge_off"]
+            a["collection"] = a.get("collection") or (f["collection"] and not f["charge_off"])
+            lates = sum(d["30"] + d["60"] + d["90"] for d in f["days_late"].values()) if f["days_late"] else 0
+            if f["late_status_days"] or lates:
+                a["late_payments"] = max(a.get("late_payments") or 0, lates, 1)
+        a["creditor"] = f["creditor"] if not a.get("creditor") else a["creditor"]
+    # facts the AI left out entirely
+    missing = [f for i, f in enumerate(facts) if i not in used]
+    for f in missing:
+        accounts.append({"creditor": f["creditor"], "type": "other", "status": "Closed" if f["closed"] else "Open",
+                         "is_open": not f["closed"], "negative": f["negative"], "charge_off": f["charge_off"],
+                         "collection": f["collection"] and not f["charge_off"],
+                         "late_payments": 1 if (f["late_status_days"] or f["days_late"]) else 0,
+                         "from_parser": True})
+    negatives = [parser3b.issue_text(f, ru) for f in facts if f["negative"]]
+    report["verified_negatives"] = negatives
+    tot = report.setdefault("totals", {})
+    ai_only = [a for a in accounts if id(a) not in mapping and not a.get("from_parser") and account_flag(a)]
+    tot["negative_accounts"] = len(negatives) + len(ai_only)
+    tot["collections"] = max(tot.get("collections") or 0, sum(1 for f in facts if f["collection"] and not f["charge_off"]))
+    if negatives:
+        for key in ("summary_text", "plan"):
+            if report.get(key):
+                report[key] = "\n".join(l for l in str(report[key]).splitlines() if not NO_NEG_RE.search(l))
+    return apply_closed(report, set())

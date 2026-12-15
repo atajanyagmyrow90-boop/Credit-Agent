@@ -130,7 +130,7 @@ REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from 
  "bureaus": ["Equifax"|"Experian"|"TransUnion", ...],
  "scores": [{{"bureau": str, "model": str|null, "score": int}}],
  "negative_items": [{{"creditor": str, "issue": str, "bureaus": [str], "date": "YYYY-MM"|null}}],
- "accounts": [{{"creditor": str, "type": "revolving"|"installment"|"mortgage"|"other", "status": str,
+ "accounts": [{{"fact_no": int|null, "creditor": str, "type": "revolving"|"installment"|"mortgage"|"other", "status": str,
    "is_open": bool, "closed_date": "YYYY-MM-DD"|null,
    "payment_status": str|null, "remarks": str|null, "history_codes": str|null,
    "balance": number|null, "limit": number|null, "opened": "YYYY-MM"|null, "negative": bool,
@@ -148,6 +148,9 @@ REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from 
  "plan": str
 }}
 Rules: never include SSN, full account numbers, addresses or date of birth. Mask account numbers.
+If the input starts with VERIFIED FACTS: list the accounts in the same order, set fact_no to the number of the matching
+fact row (#1, #2, ...), keep open/closed and negative status exactly as the facts say, and add accounts that appear only
+in page images with fact_no null. Some pages may be attached as images: read them fully, they contain accounts too.
 NEGATIVE ITEMS — FIND EVERY ONE, THIS IS THE MOST IMPORTANT PART. Read every field of every account, for every bureau column:
 - An account is NEGATIVE if ANY bureau shows ANY of these, even when "Account Rating" says "Paid", the balance is $0,
   the account is "Closed" or "Account not disputed": Payment Status like "Collection/Chargeoff", "Charge-off", "Late 30/60/90/120 Days",
@@ -188,11 +191,18 @@ Client goal: {goal}
 """
 
 
-async def analyze_report(user, report_text: str) -> dict:
+async def analyze_report(user, report_text: str, page_images: list[bytes] | None = None) -> dict:
     prompt = REPORT_PROMPT.format(language=LANG_NAME.get(user.lang, "English"), goal=user.goal or "not set")
-    resp = await _create("openai", 
+    content = report_text[:120000]
+    if page_images:
+        import base64
+        content = [{"type": "text", "text": content + "\n\nThe following report pages had no extractable text; they are attached as images:"}]
+        for img in page_images[:8]:
+            content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(img).decode(),
+                                                               "detail": "high"}})
+    resp = await _create("openai",
         model=cfg.openai_report_model,
-        messages=[{"role": "system", "content": prompt}, {"role": "user", "content": report_text[:120000]}],
+        messages=[{"role": "system", "content": prompt}, {"role": "user", "content": content}],
         response_format={"type": "json_object"},
         temperature=0.1,
         max_tokens=6000,

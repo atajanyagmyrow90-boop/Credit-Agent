@@ -18,6 +18,7 @@ from sqlalchemy import delete, func, select, update
 import ai
 import alerts
 import referrals
+import parser3b
 import sources
 import staff
 import insights
@@ -422,14 +423,48 @@ async def report_how(cb: CallbackQuery):
 
 
 def pdf_to_text(data: bytes) -> str:
+    return pdf_extract(data)[0]
+
+
+def pdf_extract(data: bytes, max_images: int = 8) -> tuple[str, list[bytes]]:
+    """Text of the PDF, plus PNG renders of pages that are real pictures (scans, saved images).
+    Pages with no text and almost no ink are pages that had not loaded when the report was saved: they are counted
+    in pdf_extract.blank_pages (via the returned list's attribute) and never sent to the AI."""
     reader = PdfReader(io.BytesIO(data))
-    parts = []
-    for page in reader.pages[:200]:
-        parts.append(page.extract_text() or "")
+    parts, low_text = [], []
+    for n, page in enumerate(reader.pages[:200]):
+        t = page.extract_text() or ""
+        parts.append(t)
+        body = "\n".join(l for l in t.splitlines() if not re.search(r"Classic\s*3B\s*Report|smartcredit\.com", l))
+        if len(body.strip()) < 150:
+            low_text.append(n)
     text = "\n".join(parts)
     # strip anything that looks like a full SSN before it leaves the server
     text = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "XXX-XX-XXXX", text)
-    return text
+    images = ImageList()
+    if low_text:
+        try:
+            import pypdfium2 as pdfium
+            doc = pdfium.PdfDocument(data)
+            for n in low_text:
+                small = doc[n].render(scale=0.5).to_pil().convert("L")
+                hist = small.histogram()
+                ink = sum(hist[:200]) / max(1, sum(hist))
+                if ink < 0.02:
+                    images.blank_pages += 1  # empty page / loading spinner: the section never loaded
+                    continue
+                if len(images) < max_images:
+                    buf = io.BytesIO()
+                    doc[n].render(scale=1.4).to_pil().convert("L").save(buf, format="PNG")
+                    images.append(buf.getvalue())
+        except Exception:
+            log.exception("could not render low-text pages")
+    return text, images
+
+
+class ImageList(list):
+    """List of page images that also remembers how many pages were blank (not loaded)."""
+    blank_pages = 0
 
 
 def format_report(lang: str, data: dict) -> str:
@@ -439,7 +474,7 @@ def format_report(lang: str, data: dict) -> str:
     if scores:
         lines.append(" • ".join(f"{x.get('bureau')}: {x.get('score')}" for x in scores if x.get("score")))
     labels = {
-        "ru": ["Открытых счетов", "Негативных счетов", "Hard inquiries по бюро", "Collections", "Загрузка карт", "Возраст старейшего счёта, лет"],
+        "ru": ["Открытых счетов", "Негативных счетов", "Hard inquiries по бюро", "Коллекции (collections)", "Загрузка карт", "Возраст старейшего счёта, лет"],
         "en": ["Open accounts", "Negative accounts", "Hard inquiries by bureau", "Collections", "Card utilization", "Oldest account, years"],
     }[lang if lang in ("ru", "en") else "en"]
     util = tot.get("utilization_pct")
@@ -450,7 +485,23 @@ def format_report(lang: str, data: dict) -> str:
     for label, v in zip(labels, vals):
         if v is not None:
             lines.append(f"{label}: {v}")
-    if data.get("scan_added"):
+    if data.get("verified_negatives"):
+        head = ("⚠️ Негативные записи (проверено по отчёту):" if lang == "ru" else "⚠️ Negative items (checked against the report):")
+        items = data["verified_negatives"]
+        lines += ["", head] + [f"• {x}" for x in items[:12]]
+        if len(items) > 12:
+            lines.append(f"… и ещё {len(items) - 12}" if lang == "ru" else f"… and {len(items) - 12} more")
+    if data.get("blank_pages"):
+        lines += ["", (f"⚠️ Отчёт сохранён не полностью: {data['blank_pages']} стр. пустые — часть разделов не успела "
+                       "загрузиться. Счета с этих страниц в разбор не попали. Откройте отчёт в SmartCredit, дождитесь "
+                       "полной загрузки страницы и сохраните PDF заново." if lang == "ru" else
+                       f"⚠️ The report was saved incomplete: {data['blank_pages']} pages are empty (sections had not "
+                       "loaded). Accounts on them are missing. Open the report, wait until it fully loads and save the PDF again.")]
+    if data.get("image_pages"):
+        lines += ["", (f"ℹ️ {data['image_pages']} стр. отчёта сохранены картинкой — их ИИ прочитал по изображению, "
+                       "специалист перепроверит." if lang == "ru" else
+                       f"ℹ️ {data['image_pages']} report pages are images; the AI read them from the picture.")]
+    if data.get("scan_added") and not data.get("verified_negatives"):
         head = ("⚠️ Важно: в отчёте есть негативные отметки, которые нужно разобрать со специалистом:" if lang == "ru"
                 else "⚠️ Important: the report has negative marks that should be reviewed with a specialist:")
         lines += ["", head] + [f"• {x}" for x in data["scan_added"][:8]]
@@ -480,14 +531,22 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
     wait = await message.answer(t(user.lang, "report_wait"))
     try:
         buf = await bot.download(doc)
-        text = pdf_to_text(buf.getvalue())
+        text, page_images = pdf_extract(buf.getvalue())
         del buf
-        if len(text.strip()) < 300:
+        if len(text.strip()) < 300 and not page_images:
             await wait.edit_text(t(user.lang, "report_bad"))
             return
-        data = await ai.analyze_report(user, text)
-        data = insights.merge_scan(data, insights.scan_text(text), user.lang)
-        data = insights.apply_closed(data, insights.scan_closed(text))
+        parsed = parser3b.parse(text)
+        data = await ai.analyze_report(user, parser3b.facts_for_ai(parsed) + text, page_images)
+        if parsed.get("ok"):
+            data = insights.merge_parsed(data, parsed, user.lang)
+        else:
+            data = insights.merge_scan(data, insights.scan_text(text), user.lang)
+            data = insights.apply_closed(data, insights.scan_closed(text))
+        if page_images:
+            data["image_pages"] = len(page_images)
+        if getattr(page_images, "blank_pages", 0):
+            data["blank_pages"] = page_images.blank_pages
     except Exception:
         log.exception("report analysis failed")
         await wait.edit_text(t(user.lang, "ai_error"))

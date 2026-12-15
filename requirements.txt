@@ -6,3 +6,4 @@ openai>=1.40,<4
 stripe>=10,<18
 pypdf>=4.2
 aiohttp>=3.9
+pypdfium2>=4.30
