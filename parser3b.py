@@ -40,9 +40,50 @@ def _scores(lines: list[str]) -> dict:
     return {}
 
 
+DATE_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
+DATE_TRIPLE = re.compile(r"^(?:(?:\d{2}/\d{2}/\d{4}|——|—)\s*){3}$")
+BUREAU_LINE = re.compile(r"^(TransUnion|Experian|Equifax)\s*®?$")
+SUMMARY_ROWS = ("total_accounts", "open_accounts", "closed_accounts", "delinquent", "derogatory", "balances",
+                "payments", "public_records", "inquiries_2y")
+
+
+def parse_inquiries(lines: list[str]) -> dict:
+    """The Inquiries section: every inquiry is 'date / creditor / bureau' on three lines."""
+    found = None
+    for l in lines:
+        m = re.search(r"We found (\d+) inquir", l)
+        if m:
+            found = int(m.group(1))
+            break
+    items = []
+    clean = [l.strip() for l in lines if l.strip() and not FOOTER.search(l)]
+    for i in range(len(clean) - 2):
+        d = DATE_RE.match(clean[i])
+        b = BUREAU_LINE.match(clean[i + 2])
+        if d and b and not DATE_RE.match(clean[i + 1]) and not BUREAU_LINE.match(clean[i + 1]):
+            mo, day, yr = (int(x) for x in d.groups())
+            items.append({"date": f"{yr:04d}-{mo:02d}-{day:02d}", "creditor": clean[i + 1], "bureau": b.group(1)})
+    by = {}
+    for it in items:
+        by[it["bureau"]] = by.get(it["bureau"], 0) + 1
+    return {"found": found, "items": items, "by_bureau": by}
+
+
+def parse_summary(lines: list[str]) -> dict:
+    """The Summary table (per bureau): its 9 value rows follow the 'TransUnion Experian Equifax' line after
+    the Consumer Statement row ('NONE REPORTED ...' or the statements)."""
+    for i, l in enumerate(lines[:200]):
+        if l.strip() == "TransUnion Experian Equifax" and i > 0 and i + 9 < len(lines):
+            rows = [lines[i + 1 + k].split() for k in range(9)]
+            if all(len(r) == 3 for r in rows) and rows[0][0].isdigit() and rows[-1][0].isdigit() and "$" in lines[i + 6]:
+                return {name: dict(zip(BUREAUS, r)) for name, r in zip(SUMMARY_ROWS, rows)}
+    return {}
+
+
 def parse(text: str) -> dict:
     lines = [l.rstrip() for l in text.splitlines()]
-    out = {"ok": False, "scores": _scores(lines), "accounts": []}
+    out = {"ok": False, "scores": _scores(lines), "accounts": [], "inquiries": parse_inquiries(lines),
+           "summary": parse_summary(lines)}
     if not is_3b(text):
         return out
     # Values of the last accounts on a page can come AFTER the Public Records / Inquiries text of the label column,
@@ -84,9 +125,19 @@ def parse(text: str) -> dict:
                 break
             block.append(l.strip())
         joined = "\n".join(block)
-        acc = {"creditor": name, "closed": False, "open": False, "statuses": [], "charge_off": False,
+        acc = {"creditor": name, "opened": None, "opened_all": [], "closed": False, "open": False, "statuses": [], "charge_off": False,
                "collection": False, "repossession": False, "derogatory": False, "late_status_days": 0,
                "days_late": {}, "negative_bureaus": []}
+        triples = [l for l in block if DATE_TRIPLE.match(l)]
+        if len(triples) >= 4:
+            dates = []
+            for tok in triples[3].split():
+                m = re.match(r"(\d{2})/(\d{2})/(\d{4})", tok)
+                if m:
+                    dates.append(f"{m.group(3)}-{m.group(1)}-{m.group(2)}")
+            # TransUnion gives the exact day; Experian/Equifax only the month (01 day)
+            acc["opened"] = dates[0] if dates else None
+            acc["opened_all"] = dates
         for l in block:
             if STATUS_LINE.match(l):
                 if "Closed" in l:
@@ -117,6 +168,8 @@ def parse(text: str) -> dict:
         out["accounts"].append(acc)
     out["ok"] = bool(heads)
     out["days_late_matched"] = len(groups) == len(heads)
+    if out["inquiries"]["items"]:
+        link_inquiries(out)
     return out
 
 
@@ -160,6 +213,99 @@ def facts_for_ai(parsed: dict) -> str:
         rows.append(f"#{n} {a['creditor']}: {state}; "
                     f"{'NEGATIVE: ' + '; '.join(flags) if a['negative'] else 'no negative marks found'}")
     scores = ", ".join(f"{b} {s}" for b, s in parsed["scores"].items())
+    n_neg = sum(1 for a in parsed["accounts"] if a["negative"])
+    inq = parsed.get("inquiries") or {}
+    inq_line = ""
+    if inq.get("items"):
+        by = ", ".join(f"{b} {n}" for b, n in inq["by_bureau"].items())
+        lk = parsed.get("inquiry_links") or {}
+        inq_line = (f"Hard inquiries (last 2 years, counted by code): {len(inq['items'])} entries — {by}. "
+                    f"Linked to OPEN accounts (opened on/just after the inquiry): {lk.get('open', 0)}; "
+                    f"NOT linked to an open account: {lk.get('closed', 0) + lk.get('none', 0)} "
+                    f"(of them {lk.get('closed', 0)} belong to accounts that are now closed). The unlinked ones are for a "
+                    "specialist to check whether the client authorized them; never promise their removal. "
+                    "The full list is added to the analysis by code: in hard_inquiries return an EMPTY list and in "
+                    "summary_text use exactly these numbers.\n")
     return ("VERIFIED FACTS parsed by code from this report (accounts in report order). Trust them over your own reading "
-            "of the layout; use the text below for amounts, dates, inquiries and details:\n"
-            + (f"Scores: {scores}\n" if scores else "") + "\n".join(rows) + "\n\n")
+            "of the layout; use the text below for amounts, dates and details:\n"
+            + (f"Scores: {scores}\n" if scores else "")
+            + f"Negative accounts: exactly {n_neg}. Use this number everywhere.\n" + inq_line
+            + "\n".join(rows) + "\n\n")
+
+
+ALIASES = [("CAPITALONE", "CAPONE"), ("CAPONENA", "CAPONE"), ("BANKOFAMERICA", "BKOFAMER"), ("ALLYFINANCIAL", "ALLY"),
+           ("ALLYFINANCI", "ALLY"), ("ALLYFINANC", "ALLY"), ("WELLSFARGO", "WFBNA"), ("JPMORGANCHASE", "JPMCB"),
+           ("CHASE", "JPMCB"), ("CITIBANK", "CBNA"), ("CITICARDS", "CBNA"), ("CITI", "CBNA"), ("AMERICANEXPRESS", "AMEX"),
+           ("TBOMMILESTO", "MILESTONE"), ("TBOMMILESTONE", "MILESTONE"), ("LANDMARKCRU", "LANDMARK"),
+           ("LANDMARKCREDITUNION", "LANDMARK"), ("ONEMAINFINANCIAL", "ONEMAIN"), ("DISCOVERCARD", "DISCOVER"),
+           ("DISCOVERC", "DISCOVER"), ("SYNCB", "SYNCHRONY"), ("SANTANDERCONSUMERUSA", "SANTANDER"),
+           ("CONSUMERFINANCIALSVC", "CONSUMERFIN"), ("CFSOFPALATINE", "CONSUMERFIN")]
+
+
+def creditor_key(name: str) -> str:
+    n = re.sub(r"[^A-Z0-9]", "", (name or "").upper())
+    n = re.sub(r"^\d+CREDIT", "", n)  # "700 CREDIT/PATRICK BMW" is a dealer platform, keep the dealer part
+    for a, b in ALIASES:
+        if n.startswith(a):
+            return b
+    return n
+
+
+def same_creditor(a: str, b: str) -> bool:
+    ka, kb = creditor_key(a), creditor_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    short, long_ = sorted((ka, kb), key=len)
+    return len(short) >= 4 and long_.startswith(short)
+
+
+def link_inquiries(parsed: dict, before_days: int = 45, after_days: int = 35) -> dict:
+    """Each account claims, per bureau, the ONE inquiry closest to its opening date (on the day or shortly before;
+    up to a month after is allowed because Experian/Equifax show only the month of opening), plus same-day duplicates
+    from that creditor. Other inquiries from the same creditor were separate applications and stay unlinked.
+    An inquiry claimed by an open account is 'open'; by a closed account only, 'closed'."""
+    from datetime import date as _d
+
+    def to_date(x):
+        try:
+            y, m, d = (int(v) for v in x.split("-"))
+            return _d(y, m, d)
+        except Exception:
+            return None
+
+    items = (parsed.get("inquiries") or {}).get("items", [])
+    for inq in items:
+        inq["linked"], inq["linked_account"], inq["linked_opened"] = None, None, None
+    for a in parsed.get("accounts", []):
+        if not a.get("opened"):
+            continue
+        state = "closed" if a["closed"] and not a["open"] else "open"
+        opened = [o for o in (to_date(x) for x in (a.get("opened_all") or [a["opened"]])) if o]
+        by_bureau = {}
+        for inq in items:
+            d = to_date(inq["date"])
+            if not d or not same_creditor(inq["creditor"], a["creditor"]):
+                continue
+            gaps = [(o - d).days for o in opened if -after_days <= (o - d).days <= before_days]
+            if not gaps:
+                continue
+            # prefer inquiries on/before the opening date, the closer the better
+            score = min(g if g >= 0 else -g * 2 for g in gaps)
+            by_bureau.setdefault(inq["bureau"], []).append((score, inq["date"], inq))
+        for bureau, cands in by_bureau.items():
+            best_date = min(cands)[1]
+            for _, d, inq in cands:
+                if d != best_date:
+                    continue
+                if inq["linked"] is None or (inq["linked"] == "closed" and state == "open"):
+                    inq["linked"], inq["linked_account"], inq["linked_opened"] = state, a["creditor"], a["opened"]
+    stats = {"open": 0, "closed": 0, "none": 0, "not_open_by_bureau": {}}
+    for inq in items:
+        key = inq["linked"] or "none"
+        stats[key] += 1
+        if key != "open":
+            stats["not_open_by_bureau"][inq["bureau"]] = stats["not_open_by_bureau"].get(inq["bureau"], 0) + 1
+    parsed["inquiry_links"] = stats
+    return stats

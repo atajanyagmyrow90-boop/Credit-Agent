@@ -494,7 +494,10 @@ def _key(name: str) -> str:
     return n[:7]
 
 
-def merge_parsed(report: dict, parsed: dict, lang: str) -> dict:
+NUM_NEG_RE = re.compile(r"(\d+)(\s+(?:негативн\w*|отрицательн\w*|negative|derogatory))", re.I)
+
+
+def merge_parsed(report: dict, parsed: dict, lang: str, has_image_pages: bool = False) -> dict:
     """Code-parsed facts (parser3b) win over the AI's reading for open/closed and negatives."""
     import parser3b
     if not parsed or not parsed.get("ok"):
@@ -544,11 +547,83 @@ def merge_parsed(report: dict, parsed: dict, lang: str) -> dict:
     negatives = [parser3b.issue_text(f, ru) for f in facts if f["negative"]]
     report["verified_negatives"] = negatives
     tot = report.setdefault("totals", {})
-    ai_only = [a for a in accounts if id(a) not in mapping and not a.get("from_parser") and account_flag(a)]
+    # AI-only negatives count only when part of the report was read from page images (the parser can't see those)
+    ai_only = [a for a in accounts if id(a) not in mapping and not a.get("from_parser") and account_flag(a)] \
+        if has_image_pages else []
+    if not has_image_pages:
+        # the whole report was read by code: accounts the AI listed that the report doesn't have are dropped
+        accounts[:] = [a for a in accounts if id(a) in mapping or a.get("from_parser")]
+        report["accounts"] = accounts
     tot["negative_accounts"] = len(negatives) + len(ai_only)
+    # inquiries counted by code replace the AI's (often partial) list
+    inq = parsed.get("inquiries") or {}
+    if inq.get("items"):
+        report["hard_inquiries"] = inq["items"]
+        tot["hard_inquiries"] = len(inq["items"])
+        tot["hard_inquiries_by_bureau"] = {b: inq["by_bureau"].get(b, 0) for b in ("Equifax", "Experian", "TransUnion")}
+        if parsed.get("inquiry_links"):
+            report["inquiry_links"] = parsed["inquiry_links"]
+        if inq.get("found") and inq["found"] != len(inq["items"]):
+            report["inquiries_note"] = f"{len(inq['items'])} of {inq['found']}"
+    # the AI's own numbers in its text must match the verified count
+    n = tot["negative_accounts"]
+    for key in ("summary_text", "plan"):
+        if report.get(key):
+            report[key] = NUM_NEG_RE.sub(lambda m: f"{n}{m.group(2)}" if m.group(1) != str(n) else m.group(0), report[key])
     tot["collections"] = max(tot.get("collections") or 0, sum(1 for f in facts if f["collection"] and not f["charge_off"]))
     if negatives:
         for key in ("summary_text", "plan"):
             if report.get(key):
                 report[key] = "\n".join(l for l in str(report[key]).splitlines() if not NO_NEG_RE.search(l))
     return apply_closed(report, set())
+
+
+def compact_report(data: dict, max_chars: int = 20000) -> str:
+    """Everything the chat assistant needs from the latest analysis, as compact text (no truncated JSON)."""
+    out = []
+    if data.get("scores"):
+        out.append("Scores: " + ", ".join(f"{x.get('bureau')} {x.get('score')}" for x in data["scores"] if x.get("score")))
+    tot = data.get("totals") or {}
+    keys = ("open_accounts", "negative_accounts", "collections", "hard_inquiries", "utilization_pct",
+            "revolving_balance", "revolving_limit", "oldest_account_years")
+    out.append("Totals: " + ", ".join(f"{k}={tot[k]}" for k in keys if tot.get(k) is not None))
+    if tot.get("hard_inquiries_by_bureau"):
+        out.append("Hard inquiries by bureau: " + ", ".join(f"{b} {n}" for b, n in tot["hard_inquiries_by_bureau"].items()))
+    if data.get("verified_negatives"):
+        out.append("Negative items (verified):\n" + "\n".join(f"- {x}" for x in data["verified_negatives"]))
+    accts = []
+    for a in (data.get("accounts") or [])[:60]:
+        flag = account_flag(a)
+        bits = [a.get("creditor") or "?", a.get("type") or "", "closed" if account_is_closed(a) else "open"]
+        if a.get("balance") is not None:
+            bits.append(f"bal {a['balance']}")
+        if a.get("limit"):
+            bits.append(f"limit {a['limit']}")
+        if flag:
+            bits.append(f"NEGATIVE: {flag}")
+        accts.append(" | ".join(str(b) for b in bits if b != ""))
+    if accts:
+        out.append("Accounts:\n" + "\n".join(f"- {x}" for x in accts))
+    inq = data.get("hard_inquiries") or []
+    if inq:
+        short = {"TransUnion": "TU", "Experian": "EX", "Equifax": "EQ"}
+        lk = data.get("inquiry_links")
+        if lk:
+            out.append(f"Inquiry check (by code): linked to open accounts {lk['open']}, NOT linked to an open account "
+                       f"{lk['closed'] + lk['none']} (of them {lk['closed']} from accounts now closed). Unlinked ones: a "
+                       "specialist checks whether the client authorized them; never promise removal.")
+
+        def tag(i):
+            if i.get("linked") == "open":
+                return f" → linked: {i.get('linked_account')} (open, opened {i.get('linked_opened')})"
+            if i.get("linked") == "closed":
+                return f" → not linked to an open account (belongs to closed {i.get('linked_account')})"
+            return " → NOT linked to any account" if lk else ""
+        out.append(f"Hard inquiries, full list ({len(inq)}):\n" + "\n".join(
+            f"- {i.get('date') or '?'} {i.get('creditor')} ({short.get(i.get('bureau'), i.get('bureau') or '?')}){tag(i)}"
+            for i in inq))
+    for k in ("collections", "public_records", "for_specialist"):
+        if data.get(k):
+            out.append(f"{k}: " + json.dumps(data[k], ensure_ascii=False)[:2000])
+    text = "\n".join(out)
+    return text[:max_chars]

@@ -367,6 +367,25 @@ T["en"].update({
     "del_done": "Your data has been deleted. To use the bot again, tap /start.",
     "del_sub_first": "Please cancel your card subscription first so you aren't charged, then run /delete_me again.",
 })
+T["ru"].update({
+    "inq_block": ("🔎 Hard inquiries за 2 года: {total}\n"
+                  "• связаны с открытыми счетами (запрос в день открытия или чуть раньше): {linked}\n"
+                  "• не связаны с открытыми счетами: {unlinked} ({by}){closed_note}\n\n"
+                  "Несвязанные запросы специалист проверит: все ли из них вы действительно разрешали. "
+                  "Решение по ним — после проверки."),
+    "inq_closed_note": ", из них {n} — от счетов, которые уже закрыты",
+    "btn_inq": "🔎 Проверить запросы со специалистом",
+    "inq_problem": "Проверить hard inquiries, не связанные с открытыми счетами: {n} ({by})",
+})
+T["en"].update({
+    "inq_block": ("🔎 Hard inquiries in the last 2 years: {total}\n"
+                  "• linked to open accounts (inquiry on the opening day or shortly before): {linked}\n"
+                  "• not linked to an open account: {unlinked} ({by}){closed_note}\n\n"
+                  "A specialist will check whether you authorized each unlinked inquiry. Any decision comes after that check."),
+    "inq_closed_note": "; {n} of them belong to accounts that are now closed",
+    "btn_inq": "🔎 Review inquiries with a specialist",
+    "inq_problem": "Review hard inquiries not linked to open accounts: {n} ({by})",
+})
 T["en"].update({
     "tri_serious": ("⚠️ Your credit history has items that {company} specialists work on:\n{items}\n\n"
                     "These are what pull your score down the most. A specialist will review them with you for free and explain the options. "

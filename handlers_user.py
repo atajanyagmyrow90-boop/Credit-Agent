@@ -539,7 +539,7 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
         parsed = parser3b.parse(text)
         data = await ai.analyze_report(user, parser3b.facts_for_ai(parsed) + text, page_images)
         if parsed.get("ok"):
-            data = insights.merge_parsed(data, parsed, user.lang)
+            data = insights.merge_parsed(data, parsed, user.lang, has_image_pages=bool(page_images))
         else:
             data = insights.merge_scan(data, insights.scan_text(text), user.lang)
             data = insights.apply_closed(data, insights.scan_closed(text))
@@ -572,6 +572,17 @@ async def deliver_analysis(message: Message, user: User, data: dict, state: FSMC
     if data.get("plan"):
         for part in chunks(t(user.lang, "plan_header") + "\n\n" + data["plan"]):
             await message.answer(part)
+    lk = data.get("inquiry_links")
+    if lk and (lk["closed"] + lk["none"]) > 0:
+        short = {"TransUnion": "TU", "Experian": "EX", "Equifax": "EQ"}
+        by = " · ".join(f"{short.get(b, b)} {n}" for b, n in sorted(lk["not_open_by_bureau"].items()))
+        unlinked = lk["closed"] + lk["none"]
+        note = t(user.lang, "inq_closed_note", n=lk["closed"]) if lk["closed"] else ""
+        if state is not None:
+            await state.update_data(inq_summary=f"{unlinked} ({by})")
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_inq"), callback_data="lead:inquiries")]])
+        await message.answer(t(user.lang, "inq_block", total=lk["open"] + unlinked, linked=lk["open"], unlinked=unlinked,
+                               by=by, closed_note=note), reply_markup=kb)
     await offer_next(message, user.lang, state, report=data)
 
 
@@ -850,6 +861,7 @@ async def remind_save(message: Message, state: FSMContext):
 CATEGORY_RU = {
     "authorized_user": "💳 Программа authorized user",
     "negative_items": "⚠️ Негативные записи (collections / charge-off / просрочки)",
+    "inquiries": "🔎 Проверка hard inquiries",
     "business": "💼 Бизнес-услуги",
     "business_0": "💼 Открытие компании в США",
     "business_1": "💼 Подготовка бизнес-кредитной истории к продуктам банков",
@@ -887,6 +899,11 @@ async def lead_start_cb(cb: CallbackQuery, state: FSMContext):
         idx = int(category.split("_")[1])
         await state.update_data(problem=t(user.lang, "biz_problem", service=T[user.lang]["biz_opts"][idx]))
         await cb.message.answer(t(user.lang, "biz_note"))
+        return await ask_phone(cb.message, user.lang, state)
+    if category == "inquiries":
+        summary = (await state.get_data()).get("inq_summary") or "—"
+        n, _, by = summary.partition(" ")
+        await state.update_data(problem=t(user.lang, "inq_problem", n=n, by=by.strip("()") or "—"))
         return await ask_phone(cb.message, user.lang, state)
     if category == "negative_items":
         items = (await state.get_data()).get("tri_items") or "—"

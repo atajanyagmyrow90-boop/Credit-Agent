@@ -55,7 +55,7 @@ STRICT RULES:
    debt settlement, authorized user tradelines, student loan default, the client is confused or stressed,
    or the client asks for help from the company. In that case answer what you can, then add on the LAST line exactly
    [[SPECIALIST:category]] where category is one of: negative_items, inaccurate_items, collections, identity_theft,
-   authorized_user, business, bankruptcy, legal, debt, other. Use negative_items for late payments, charge-offs and other
+   authorized_user, business, inquiries, bankruptcy, legal, debt, other. Use negative_items for late payments, charge-offs and other
    derogatory items.
    Do not escalate for ordinary questions you can fully answer.
 7. Stay on topic: personal and business credit, debt, loans, budgeting for debt payoff, starting a US business.
@@ -71,6 +71,10 @@ STRICT RULES:
    how many points it adds or how fast; never mention price, contract terms or how it works in detail; you may say the
    effect depends on the scoring model and the lender. Do not repeat the offer if it was already made in the recent
    conversation unless the client asks. Never suggest buying tradelines from anyone else.
+10. HARD INQUIRIES: when the client asks about inquiries, use the full list in the context. Say which ones are linked
+   to open accounts and which are not (the context marks each one). Unlinked inquiries are for the company's specialist
+   to check whether the client authorized them: offer that and end with [[SPECIALIST:inquiries]]. Never call authorized
+   inquiries removable and never promise any inquiry will be removed.
 9. COMPANY BUSINESS SERVICES. {company} also helps with: forming a company in the US; preparing business credit history
    for bank financial products; building business credit scores and history; getting business loans, business credit
    cards and lines of credit. When the client asks about starting a business, LLC, EIN, business credit (D&B, Experian
@@ -96,10 +100,10 @@ def build_context(user, report_json: str | None, scores: list) -> str:
             f"{s.score} ({s.created_at:%Y-%m-%d})" for s in scores))
     if report_json:
         try:
+            import insights
             data = json.loads(report_json)
-            data.pop("summary_text", None)
-            data.pop("plan", None)
-            parts.append("Latest report analysis (JSON): " + json.dumps(data, ensure_ascii=False)[:9000])
+            parts.append("Latest report analysis (complete; use these numbers and lists, they were checked by code):\n"
+                         + insights.compact_report(data))
         except Exception:
             pass
     return "\n".join(parts) or "No report or score uploaded yet. Suggest uploading a report for personal advice when relevant."
