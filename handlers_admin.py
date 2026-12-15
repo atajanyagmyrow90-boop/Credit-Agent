@@ -106,13 +106,23 @@ async def sources_stats(event, bot: Bot):
     if not cfg.is_staff(uid):
         return
     async with Session() as s:
-        rows = (await s.execute(
-            select(func.coalesce(User.source, "direct"), func.count(User.id),
-                   func.count(User.accepted_terms_at), func.sum(case((User.ever_paid.is_(True), 1), else_=0)))
-            .group_by(func.coalesce(User.source, "direct")))).all()
-        lead_rows = (await s.execute(
-            select(func.coalesce(User.source, "direct"), func.count(func.distinct(Lead.user_id)))
-            .join(User, User.id == Lead.user_id).group_by(func.coalesce(User.source, "direct")))).all()
+        raw = (await s.execute(
+            select(User.source, func.count(User.id), func.count(User.accepted_terms_at),
+                   func.sum(case((User.ever_paid.is_(True), 1), else_=0)))
+            .group_by(User.source))).all()
+        raw_leads = (await s.execute(
+            select(User.source, func.count(func.distinct(Lead.user_id)))
+            .join(User, User.id == Lead.user_id).group_by(User.source))).all()
+    # users without a tag (and those from before tracking) are "direct"; merged in Python, not in SQL
+    merged = {}
+    for tag, users, accepted, paid in raw:
+        m = merged.setdefault(tag or "direct", [0, 0, 0])
+        m[0] += users; m[1] += accepted; m[2] += paid or 0
+    rows = [(tag, *v) for tag, v in merged.items()]
+    lead_rows = {}
+    for tag, n in raw_leads:
+        lead_rows[tag or "direct"] = lead_rows.get(tag or "direct", 0) + n
+    lead_rows = list(lead_rows.items())
     leads = {k: v for k, v in lead_rows}
     me = await bot.get_me()
     lines = ["📍 <b>Источники клиентов</b>", "пришли → приняли условия → оставили заявку → оплатили", ""]

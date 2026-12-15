@@ -44,6 +44,20 @@ async def main() -> None:
     alerts.BOT = bot
     dp = Dispatcher(storage=MemoryStorage())
     dp.message.outer_middleware(ResetStateOnMenu())
+    @dp.errors()
+    async def on_error(event):
+        """Any unhandled error in a handler: log it and alert the admins (rate-limited), instead of silence."""
+        exc = event.exception
+        log.exception("handler error", exc_info=exc)
+        upd = event.update
+        what = ""
+        if upd.message and upd.message.text:
+            what = f"сообщение «{upd.message.text[:40]}»"
+        elif upd.callback_query:
+            what = f"кнопка «{(upd.callback_query.data or '')[:40]}»"
+        alerts.report(exc, f"обработка: {what}" if what else "обработка обновления")
+        return True
+
     dp.include_router(handlers_admin.router)  # admin first: its states must win
     dp.include_router(handlers_user.router)
 
