@@ -179,7 +179,7 @@ def _match_card(card_name: str, accounts: list) -> dict | None:
     words = [w for w in re.findall(r"[a-z0-9]+", card_name.lower()) if len(w) > 2]
     for acc in accounts:
         name = (acc.get("creditor") or "").lower()
-        if acc.get("type") == "revolving" and words and any(w in name for w in words):
+        if acc.get("type") == "revolving" and not account_is_closed(acc) and words and any(w in name for w in words):
             return acc
     return None
 
@@ -329,6 +329,56 @@ def scan_text(text: str) -> list[dict]:
 
 def _norm(name: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", (name or "").lower()) if len(w) > 2 and w not in {"bank", "the", "card", "usa", "inc"}}
+
+
+CLOSED_RE = re.compile(r"\bclosed\b|paid and closed|transferred|closed by (credit )?grantor", re.I)
+
+
+def account_is_closed(a: dict) -> bool:
+    if a.get("is_open") is False or a.get("closed_date"):
+        return True
+    return bool(CLOSED_RE.search(str(a.get("status") or "")))
+
+
+def scan_closed(text: str) -> set[str]:
+    """Creditor headers whose block has 'Account Status ... Closed' or a real Closed Date (safety net, no AI)."""
+    closed, creditor = set(), None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if HEADER_RE.match(stripped) and not NOT_HEADER.match(stripped) and sum(c.isalpha() for c in stripped) >= 3:
+            creditor = stripped
+            continue
+        if not creditor:
+            continue
+        if re.match(r"^\s*account status\b.*\bclosed\b", stripped, re.I) or \
+                re.match(r"^\s*closed date\b.*\d{1,2}/\d{1,2}/\d{2,4}", stripped, re.I):
+            closed.add(creditor)
+    return closed
+
+
+def apply_closed(report: dict, closed_creditors: set[str]) -> dict:
+    """Marks closed accounts and recomputes open-account count and utilization from open revolving accounts only."""
+    accounts = report.get("accounts") or []
+    for a in accounts:
+        words = _norm(a.get("creditor"))
+        if any(words and words & _norm(c) for c in closed_creditors):
+            a["is_open"] = False
+            if not CLOSED_RE.search(str(a.get("status") or "")):
+                a["status"] = (f"{a.get('status')} / Closed" if a.get("status") else "Closed").replace("Open / ", "")
+    if not accounts:
+        return report
+    tot = report.setdefault("totals", {})
+    open_accts = [a for a in accounts if not account_is_closed(a)]
+    tot["open_accounts"] = len(open_accts)
+    rev = [a for a in open_accts if a.get("type") == "revolving"
+           and isinstance(a.get("limit"), (int, float)) and a["limit"] > 0 and isinstance(a.get("balance"), (int, float))]
+    if rev:
+        bal, lim = sum(a["balance"] for a in rev), sum(a["limit"] for a in rev)
+        tot["revolving_balance"], tot["revolving_limit"] = bal, lim
+        tot["utilization_pct"] = round(bal / lim * 100, 1)
+    elif any(a.get("type") == "revolving" for a in accounts):
+        tot["utilization_pct"] = None  # only closed cards: no utilization to speak of
+    return report
 
 
 def merge_scan(report: dict, flags: list[dict], lang: str) -> dict:

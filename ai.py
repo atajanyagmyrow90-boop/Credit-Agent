@@ -131,6 +131,7 @@ REPORT_PROMPT = """You analyze a US consumer credit report (text extracted from 
  "scores": [{{"bureau": str, "model": str|null, "score": int}}],
  "negative_items": [{{"creditor": str, "issue": str, "bureaus": [str], "date": "YYYY-MM"|null}}],
  "accounts": [{{"creditor": str, "type": "revolving"|"installment"|"mortgage"|"other", "status": str,
+   "is_open": bool, "closed_date": "YYYY-MM-DD"|null,
    "payment_status": str|null, "remarks": str|null, "history_codes": str|null,
    "balance": number|null, "limit": number|null, "opened": "YYYY-MM"|null, "negative": bool,
    "charge_off": bool, "collection": bool, "late_payments": int, "worst_late_days": int|null,
@@ -161,6 +162,13 @@ NEGATIVE ITEMS — FIND EVERY ONE, THIS IS THE MOST IMPORTANT PART. Read every f
 - negative_bureaus = the bureaus that show the negative information.
 - Add every negative account (and every collection agency account) to "negative_items" with a short issue
   (e.g. "Collection/Chargeoff, late 30 and 60 days, unpaid balance reported as a loss") and to "for_specialist".
+- OPEN OR CLOSED: is_open = false if ANY bureau shows Account Status "Closed" (or "Paid and closed", "Transferred",
+  "Closed by credit grantor") or a Closed Date. "Account Rating: Paid" does not mean open. In "status" write the real
+  account status (e.g. "Closed"), never "Open" for a closed account.
+- Closed accounts are NOT counted in totals.open_accounts and are NOT included in revolving_balance, revolving_limit or
+  utilization_pct (utilization = balances / limits of OPEN revolving accounts only). In summary_text and plan never
+  advise using, paying before the statement date or keeping balances low on a closed card; a closed account with a
+  negative status is a specialist matter.
 - totals.negative_accounts = number of accounts with negative information. Never say there are no negatives in summary_text
   if any account above qualifies.
 HARD INQUIRIES ARE COUNTED PER BUREAU. List every hard inquiry entry separately for each bureau where it appears:

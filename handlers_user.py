@@ -487,6 +487,7 @@ async def report_upload(message: Message, bot: Bot, state: FSMContext):
             return
         data = await ai.analyze_report(user, text)
         data = insights.merge_scan(data, insights.scan_text(text), user.lang)
+        data = insights.apply_closed(data, insights.scan_closed(text))
     except Exception:
         log.exception("report analysis failed")
         await wait.edit_text(t(user.lang, "ai_error"))
@@ -571,7 +572,7 @@ async def shots_go(cb: CallbackQuery, state: FSMContext, bot: Bot):
         for fid in shots:
             buf = await bot.download(fid)
             images.append(buf.getvalue())
-        result = await ai.analyze_report_images(user, images)
+        result = insights.apply_closed(await ai.analyze_report_images(user, images), set())
         del images
     except Exception:
         log.exception("screenshot analysis failed")
