@@ -494,6 +494,7 @@ def _key(name: str) -> str:
     return n[:7]
 
 
+NUM_INQ_RE = re.compile(r"(\d+)(\s+(?:hard\s+)?(?:запрос\w*|inquir\w*))", re.I)
 NUM_NEG_RE = re.compile(r"(\d+)(\s+(?:негативн\w*|отрицательн\w*|negative|derogatory))", re.I)
 
 
@@ -565,6 +566,16 @@ def merge_parsed(report: dict, parsed: dict, lang: str, has_image_pages: bool = 
             report["inquiry_links"] = parsed["inquiry_links"]
         if inq.get("found") and inq["found"] != len(inq["items"]):
             report["inquiries_note"] = f"{len(inq['items'])} of {inq['found']}"
+    # inquiry numbers in the AI's text must be one of the verified counts
+    if inq.get("items"):
+        lk = parsed.get("inquiry_links") or {}
+        allowed = {len(inq["items"]), *inq["by_bureau"].values(), lk.get("open", -1),
+                   lk.get("closed", -1) + lk.get("none", 0)}
+        total = len(inq["items"])
+        for key in ("summary_text", "plan"):
+            if report.get(key):
+                report[key] = NUM_INQ_RE.sub(lambda m: m.group(0) if int(m.group(1)) in allowed
+                                             else f"{total}{m.group(2)}", report[key])
     # the AI's own numbers in its text must match the verified count
     n = tot["negative_accounts"]
     for key in ("summary_text", "plan"):
@@ -627,3 +638,43 @@ def compact_report(data: dict, max_chars: int = 20000) -> str:
             out.append(f"{k}: " + json.dumps(data[k], ensure_ascii=False)[:2000])
     text = "\n".join(out)
     return text[:max_chars]
+
+
+def staff_notes(data: dict, created_at=None) -> str:
+    """Case notes for the specialist (Russian), from the client's latest report analysis."""
+    out = []
+    if created_at:
+        out.append(f"Отчёт загружен: {created_at:%m/%d/%y}")
+    if data.get("scores"):
+        out.append("Скоры: " + " · ".join(f"{x.get('bureau')} {x.get('score')}" for x in data["scores"] if x.get("score")))
+    tot = data.get("totals") or {}
+    row = []
+    for key, label in (("open_accounts", "открытых счетов"), ("negative_accounts", "негативных"),
+                       ("collections", "коллекций"), ("utilization_pct", "загрузка карт, %")):
+        if tot.get(key) is not None:
+            row.append(f"{label}: {tot[key]}")
+    if row:
+        out.append(" · ".join(row))
+    if data.get("verified_negatives"):
+        out.append("\nНегативные записи (проверено по отчёту):")
+        out += [f"• {x}" for x in data["verified_negatives"]]
+    elif data.get("for_specialist"):
+        out.append("\nНа проверку специалисту:")
+        out += [f"• {x}" for x in data["for_specialist"]]
+    by = tot.get("hard_inquiries_by_bureau")
+    lk = data.get("inquiry_links")
+    if tot.get("hard_inquiries") is not None:
+        line = f"\nHard inquiries за 2 года: {tot['hard_inquiries']}"
+        if by:
+            line += " (" + " · ".join(f"{b} {n}" for b, n in by.items()) + ")"
+        out.append(line)
+        if lk:
+            out.append(f"Связаны с открытыми счетами: {lk['open']} · без открытого счёта: {lk['closed'] + lk['none']} "
+                       f"(из них {lk['closed']} — от закрытых счетов)")
+    if data.get("blank_pages"):
+        out.append(f"\n⚠️ Отчёт неполный: {data['blank_pages']} пустых стр. (разделы не загрузились) — попросить клиента пересохранить.")
+    if data.get("image_pages"):
+        out.append(f"ℹ️ {data['image_pages']} стр. были картинками — прочитаны ИИ, сверить с оригиналом.")
+    if data.get("summary_text"):
+        out.append("\nРазбор для клиента (кратко):\n" + str(data["summary_text"])[:1500])
+    return "\n".join(out).strip()

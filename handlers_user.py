@@ -69,9 +69,10 @@ def lang_kb() -> InlineKeyboardMarkup:
 
 
 def specialist_btn(lang: str, category: str = "other") -> InlineKeyboardMarkup:
-    label = {"authorized_user": t(lang, "btn_au"), "business": t(lang, "btn_business")}.get(category, t(lang, "btn_contact_spec"))
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=label, callback_data=f"lead:{category}")]])
+    label = {"authorized_user": t(lang, "btn_au"), "business": t(lang, "btn_business"),
+             "inquiries": t(lang, "btn_inq")}.get(category, t(lang, "btn_contact_spec"))
+    data = "inq:list" if category == "inquiries" else f"lead:{category}"
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data=data)]])
 
 
 async def offer_next(message: Message, lang: str, state: FSMContext | None,
@@ -580,7 +581,7 @@ async def deliver_analysis(message: Message, user: User, data: dict, state: FSMC
         note = t(user.lang, "inq_closed_note", n=lk["closed"]) if lk["closed"] else ""
         if state is not None:
             await state.update_data(inq_summary=f"{unlinked} ({by})")
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_inq"), callback_data="lead:inquiries")]])
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_inq"), callback_data="inq:list")]])
         await message.answer(t(user.lang, "inq_block", total=lk["open"] + unlinked, linked=lk["open"], unlinked=unlinked,
                                by=by, closed_note=note), reply_markup=kb)
     await offer_next(message, user.lang, state, report=data)
@@ -649,6 +650,59 @@ async def shots_go(cb: CallbackQuery, state: FSMContext, bot: Bot):
         return await wait.edit_text(t(user.lang, "ai_error"))
     await wait.delete()
     await deliver_analysis(cb.message, user, result, state, source_kind="photos", file_ids=shots)
+
+
+# ---------- inquiries without an open account: list, then send to specialists ----------
+
+SHORT_B = {"TransUnion": "TU", "Experian": "EX", "Equifax": "EQ"}
+
+
+def mmddyy(iso: str | None) -> str:
+    try:
+        y, m, d = (iso or "").split("-")
+        return f"{m}/{d}/{y[2:]}"
+    except ValueError:
+        return iso or "?"
+
+
+def unlinked_inquiries_text(lang: str, inq: list[dict]) -> tuple[str, str, int]:
+    """(text for the client, compact summary for the lead, count) for inquiries not linked to an open account."""
+    items = [i for i in inq if i.get("linked") != "open"]
+    by = {}
+    for i in items:
+        by.setdefault(i.get("bureau") or "?", []).append(i)
+    lines = []
+    for bureau in ("TransUnion", "Experian", "Equifax", "?"):
+        group = sorted(by.get(bureau, []), key=lambda x: x.get("date") or "", reverse=True)
+        if not group:
+            continue
+        lines.append(f"\n{bureau} ({len(group)}):")
+        for i in group:
+            mark = f" ({t(lang, 'inq_closed_mark')})" if i.get("linked") == "closed" else ""
+            lines.append(f"• {i.get('creditor')} - {mmddyy(i.get('date'))}{mark}")
+    summary = " · ".join(f"{SHORT_B.get(b, b)} {len(v)}" for b, v in sorted(by.items()))
+    return "\n".join(lines).strip(), summary, len(items)
+
+
+@router.callback_query(F.data == "inq:list")
+async def inq_list(cb: CallbackQuery, state: FSMContext):
+    user = await load_user(cb.from_user)
+    await cb.answer()
+    async with Session() as s:
+        rep = await last_report(s, user.id)
+    data = json.loads(rep.analysis_json) if rep else {}
+    inq = data.get("hard_inquiries") or []
+    if not data.get("inquiry_links"):
+        return await cb.message.answer(t(user.lang, "inq_none"))
+    body, summary, n = unlinked_inquiries_text(user.lang, inq)
+    if n == 0:
+        return await cb.message.answer(t(user.lang, "inq_none"))
+    await state.update_data(inq_summary=f"{n} ({summary})", inq_list=body)
+    parts = list(chunks(t(user.lang, "inq_list_head", n=n) + "\n" + body))
+    for part in parts:
+        await cb.message.answer(part, parse_mode=None)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t(user.lang, "btn_inq_send"), callback_data="lead:inquiries")]])
+    await cb.message.answer(t(user.lang, "inq_list_foot"), reply_markup=kb)
 
 
 # ---------- plan ----------
@@ -1026,6 +1080,21 @@ async def finish_lead(message: Message, user: User, state: FSMContext, bot: Bot,
     is_biz = (lead.category or "").startswith("business")
     await staff.post(bot, text[:4000], reply_markup=kb, copy_to_admins=cfg.lead_notify_admins,
                      chat_id=cfg.business_chat_id if is_biz and cfg.business_chat_id else None)
+    if rep and utcnow() - rep.created_at < timedelta(days=120):
+        try:
+            notes = insights.staff_notes(json.loads(rep.analysis_json), rep.created_at)
+        except Exception:
+            log.exception("staff notes failed")
+            notes = ""
+        if notes:
+            for part in chunks(f"📊 Лид #{lead.id}: заметки по разбору отчёта\n" + notes, 3800):
+                await staff.post(bot, part, parse_mode=None, copy_to_admins=cfg.lead_notify_admins,
+                                 chat_id=cfg.business_chat_id if is_biz and cfg.business_chat_id else None)
+    if lead.category == "inquiries" and data.get("inq_list"):
+        head = f"📋 Лид #{lead.id}: запросы клиента без открытого счёта (клиент согласился на проверку)\n"
+        for part in chunks(head + data["inq_list"], 3800):
+            await staff.post(bot, part, parse_mode=None, copy_to_admins=cfg.lead_notify_admins)
+            head = ""
 
 
 # ---------- subscription ----------

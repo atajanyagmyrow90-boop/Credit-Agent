@@ -374,7 +374,13 @@ T["ru"].update({
                   "Несвязанные запросы специалист проверит: все ли из них вы действительно разрешали. "
                   "Решение по ним — после проверки."),
     "inq_closed_note": ", из них {n} — от счетов, которые уже закрыты",
-    "btn_inq": "🔎 Проверить запросы со специалистом",
+    "btn_inq": "📋 Список запросов без открытого счёта",
+    "btn_inq_send": "📤 Отправить специалистам на проверку",
+    "inq_list_head": "📋 Запросы, не связанные с открытыми счетами: {n}\n(название - дата мм/дд/гг; «счёт закрыт» — запрос относится к уже закрытому счёту)",
+    "inq_list_foot": ("Это кандидаты на проверку, а не готовое решение: если какой-то запрос вы не разрешали, специалист "
+                      "разберёт его. Отправить этот список специалистам?"),
+    "inq_none": "Запросов без открытого счёта не найдено. Загрузите свежий отчёт, если давно его не обновляли.",
+    "inq_closed_mark": "счёт закрыт",
     "inq_problem": "Проверить hard inquiries, не связанные с открытыми счетами: {n} ({by})",
 })
 T["en"].update({
@@ -383,7 +389,13 @@ T["en"].update({
                   "• not linked to an open account: {unlinked} ({by}){closed_note}\n\n"
                   "A specialist will check whether you authorized each unlinked inquiry. Any decision comes after that check."),
     "inq_closed_note": "; {n} of them belong to accounts that are now closed",
-    "btn_inq": "🔎 Review inquiries with a specialist",
+    "btn_inq": "📋 Inquiries without an open account",
+    "btn_inq_send": "📤 Send to specialists for review",
+    "inq_list_head": "📋 Inquiries not linked to an open account: {n}\n(name - date mm/dd/yy; \"account closed\" means it belongs to a closed account)",
+    "inq_list_foot": ("These are candidates for review, not a decision: if you didn't authorize an inquiry, a specialist "
+                      "will handle it. Send this list to the specialists?"),
+    "inq_none": "No inquiries without an open account were found. Upload a fresh report if yours is old.",
+    "inq_closed_mark": "account closed",
     "inq_problem": "Review hard inquiries not linked to open accounts: {n} ({by})",
 })
 T["en"].update({
